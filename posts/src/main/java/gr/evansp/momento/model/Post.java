@@ -28,28 +28,16 @@ public class Post {
     @Column(name = "OWNER_ID", nullable = false)
     private UUID ownerId;
 
-    @Column(name = "LATITUDE")
-    private Float latitude;
-
-    @Column(name = "LONGITUDE")
-    private Float longitude;
-
-    @Column(name = "PLACE_NAME")
-    String placeName;
-
-    @Column(name = "PLACE_ID")
-    String placeId;
-
     @Column(name = "LIKES_COUNT", nullable = false)
     Long likesCount = 0L;
 
     @Column(name = "COMMENTS_COUNT", nullable = false)
     Long commentsCount = 0L;
 
-    @OneToMany(mappedBy = "post", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
+    @OneToMany(mappedBy = "post", cascade = CascadeType.ALL, fetch = FetchType.LAZY, orphanRemoval = true)
     List<Like> likes = new ArrayList<>();
 
-    @OneToMany(mappedBy = "post", cascade = CascadeType.ALL, fetch = FetchType.LAZY)
+    @OneToMany(mappedBy = "post", cascade = CascadeType.ALL, fetch = FetchType.LAZY, orphanRemoval = true)
     List<Comment> comments = new ArrayList<>();
 
     @Column(name = "CREATED_AT", nullable = false)
