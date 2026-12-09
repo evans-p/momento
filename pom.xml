@@ -311,6 +311,7 @@
                         <failOnViolation>true</failOnViolation>
                         <failurePriority>3</failurePriority>
                         <includeTests>false</includeTests>
+                        <ignoreAnnotations>true</ignoreAnnotations>
                         <rulesets>
                             <ruleset>${maven.multiModuleProjectDirectory}/pmd-ruleset.xml</ruleset>
                         </rulesets>
