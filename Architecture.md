@@ -1,0 +1,587 @@
+# Momento — Architecture Analysis
+
+> This document assesses Momento's architecture against widely accepted microservices practices: service boundaries, data ownership, communication, resilience, observability, security, deployment and testing. It records what the system does today, where it departs from good practice, and a prioritized plan to close the gaps.
+>
+> **Scope note:** token signature validation is out of scope. It will be done centrally by an API gateway. The analysis still covers what a gateway-based trust model requires from the services behind it (§8).
+>
+> Companion document: [`DOCUMENTATION.md`](DOCUMENTATION.md) describes the services, APIs and schemas in detail.
+
+---
+
+## Table of Contents
+
+1. [Executive Summary](#1-executive-summary)
+2. [Current Architecture](#2-current-architecture)
+3. [Scorecard](#3-scorecard)
+4. [Service Decomposition & Boundaries](#4-service-decomposition--boundaries)
+5. [Data Management](#5-data-management)
+6. [Inter-Service Communication](#6-inter-service-communication)
+7. [Event-Driven Messaging](#7-event-driven-messaging)
+8. [API Gateway & Edge Concerns](#8-api-gateway--edge-concerns)
+9. [Resilience & Fault Tolerance](#9-resilience--fault-tolerance)
+10. [Observability](#10-observability)
+11. [Security (beyond token validation)](#11-security-beyond-token-validation)
+12. [Media Storage & Delivery (CDN)](#12-media-storage--delivery-cdn)
+13. [API Design](#13-api-design)
+14. [Caching](#14-caching)
+15. [Configuration & Service Discovery](#15-configuration--service-discovery)
+16. [Build, Deployment & Operations](#16-build-deployment--operations)
+17. [Testing Strategy](#17-testing-strategy)
+18. [Code Organization & Cross-Cutting Code](#18-code-organization--cross-cutting-code)
+19. [Target Architecture](#19-target-architecture)
+20. [Prioritized Roadmap](#20-prioritized-roadmap)
+
+---
+
+## 1. Executive Summary
+
+Momento is a well-started microservices system. Each service has a clear purpose, is built and tested on its own, and follows a consistent internal layering. ArchUnit enforces that layering. The quality tooling is unusually strong for a project at this stage: Testcontainers, PIT mutation testing, PMD, SpotBugs, OWASP checks and Enforcer. The Kafka producer is configured correctly, with idempotence and `acks=all`. The newest service, posts, already follows several distributed-systems practices:
+- It doesn't hold a database transaction open during remote calls.
+- Counters are updated atomically.
+- Downstream errors are translated explicitly.
+- Remote calls have timeouts.
+
+The main gaps are those typical of a system that was designed as microservices but is still run as a distributed monolith in practice:
+
+| # | Theme | Gap | Impact |
+|---|-------|-----|--------|
+| 1 | **Coupling** | Posts calls user-management synchronously on **every write**, only to turn a token into a user id. | Posts can't accept writes while user-management is down. Latency adds up across calls. |
+| 2 | **Data consistency** | User-management writes the follow to the database and sends a Kafka event in the same method, with no outbox. Unfollows publish no event at all. | Events can be lost, or published for changes that were rolled back. Consumers can't stay in sync. |
+| 3 | **Data ownership** | One Postgres instance, one superuser, one shared `db/ddl.sql`, and no migrations. | The schemas are only separated by naming. Deployments are coupled, and nothing stops a service from reading another's tables. |
+| 4 | **Observability** | No health endpoints, metrics, tracing or correlation ids. | The system can't be operated or debugged once requests cross services, and a gateway or Kubernetes can't probe it. |
+| 5 | **Media** | The "CDN" stores files on a local disk and serves them through Spring MVC with no cache headers. Posts proxies every upload through itself. | The CDN can't scale horizontally and carries load a real CDN should take. Every upload transfers the bytes twice. |
+| 6 | **Edge trust** | Every service publishes its port directly, and there is no plan for how identity travels from the gateway to the services. | Gateway authentication can be bypassed. |
+| 7 | **Messaging robustness** | No dead-letter topic, no event ids, a date-only event timestamp, auto-created topics and replication factor 1. | Bad messages block or vanish. Consumers can't deduplicate. |
+
+None of these require a redesign. Sections 4–18 analyse each area and section 20 orders the fixes. The highest-value steps are:
+1. Propagate identity from the gateway (this removes gap 1).
+2. Add a transactional outbox (gap 2).
+3. Add Actuator, Micrometer and tracing (gap 4).
+4. Give each service its own database credentials and Flyway migrations (gap 3).
+
+---
+
+## 2. Current Architecture
+
+```mermaid
+graph LR
+    Client((Client))
+
+    subgraph Edge["Edge (planned)"]
+        GW[API Gateway<br/>token validation, routing, rate limiting]
+    end
+
+    subgraph Services
+        UM[user-management<br/>:8082]
+        POSTS[posts<br/>:8084]
+        CDN[cdn<br/>:8080]
+        NOTIF[notifications<br/>:8083]
+    end
+
+    subgraph Data
+        PG[(PostgreSQL 14<br/>schemas: USER_MANAGEMENT,<br/>POST_MANAGEMENT, CDN)]
+        REDIS[(Redis)]
+        FS[/Local disk<br/>/var/cdn/storage/]
+        KAFKA[[Kafka<br/>follow-topic]]
+        SR[Schema Registry]
+    end
+
+    Client -.-> GW
+    Client --> UM & POSTS & CDN
+    GW -.-> UM & POSTS & CDN
+
+    POSTS -- "sync: GET /users/v1/ (every write)" --> UM
+    POSTS -- "sync: POST /cdn/v1/assets/upload" --> CDN
+
+    UM --> PG
+    POSTS --> PG
+    CDN --> PG
+    CDN --> FS
+    UM --> REDIS
+    UM -- "UserFollowAvro" --> KAFKA --> NOTIF
+    UM -.-> SR
+    NOTIF -.-> SR
+```
+
+| Service | Responsibility | Store | Sync deps | Async |
+|---------|---------------|-------|-----------|-------|
+| user-management | Profiles, follow graph | PG `USER_MANAGEMENT`, Redis | – | Produces `follow-topic` |
+| posts | Posts, likes, comments | PG `POST_MANAGEMENT` | user-management, cdn | – |
+| cdn | Image storage and delivery | PG `CDN`, local disk | – | – |
+| notifications | Reacts to social events | – | – | Consumes `follow-topic` (logs only) |
+
+---
+
+## 3. Scorecard
+
+Legend: ✅ follows the practice · 🟡 partially · ❌ missing or contrary.
+
+| Practice | Status | Notes |
+|----------|--------|-------|
+| Single responsibility per service | ✅ | Clear purposes. Posts keeps likes and comments together, which is the right call (§4). |
+| Database per service | 🟡 | Separate schemas, but a shared instance, a shared superuser and one shared init script (§5). |
+| Independent schema evolution | ❌ | No migration tool. DDL lives in one shared file (§5.3). |
+| Loose coupling / async where possible | 🟡 | Kafka exists, but posts depends synchronously on user-management for every write (§6.1). |
+| Reliable event publishing | ❌ | Database write and Kafka send are separate, with no outbox. No unfollow events (§7.1). |
+| Idempotent consumers, DLQ | ❌ | No event id, no dead-letter topic (§7.3). |
+| Schema / contract management | 🟡 | Avro and Schema Registry are good, but the `.avsc` is copied into two modules and the HTTP DTOs are copied by hand (§6.3, §7.2). |
+| Timeouts on remote calls | 🟡 | Set in posts. Nowhere else. |
+| Retries / circuit breakers / bulkheads | ❌ | None (§9). |
+| Graceful degradation | 🟡 | Redis errors are tolerated. Posts reads work while user-management is down. Writes don't. |
+| Health checks / readiness | ❌ | No Actuator (§10). |
+| Metrics | ❌ | None. |
+| Distributed tracing / correlation id | ❌ | None. |
+| Structured, PII-safe logging | ❌ | Plain text. The email is logged, and user-management logs the full raw token when it can't decode it (§11). |
+| Edge gateway | 🟡 | Planned. Services are currently exposed directly (§8). |
+| Zero-trust between services | ❌ | No network isolation, no service identity (§11). |
+| Stateless services | 🟡 | All are stateless except cdn, which writes to local disk (§12). |
+| Externalized config (12-factor) | 🟡 | Environment variables with defaults. `.env` with secrets is committed (§15). |
+| Containerization | 🟡 | Multi-stage builds, but they run as root with no `HEALTHCHECK` (§16). |
+| Automated quality gates | ✅ | Spotless, PMD, CPD, SpotBugs, OWASP, Enforcer, PIT, ArchUnit. |
+| Integration testing with real infra | ✅ | Testcontainers. |
+| Consumer-driven contract tests | ❌ | None (§17). |
+| API versioning | ✅ | `/v1/` in every path. |
+| Consistent error model | ✅ | A shared `ExceptionMessage` format, localized in English and Greek. |
+
+---
+
+## 4. Service Decomposition & Boundaries
+
+### 4.1 Assessment
+
+The decomposition follows business capabilities, which is the recommended approach:
+
+- **user-management**: identity profile and social graph.
+- **posts**: content and engagement.
+- **cdn**: binary media.
+- **notifications**: reacting to events.
+
+✅ **Likes and comments in posts.** The README planned a separate Like/Comment service, but likes and comments have no meaning without a post, change in the same transactions as post counters, and share its lifecycle. Splitting them out would create a chatty, tightly coupled pair. Keep them in posts.
+
+✅ **Media as its own service.** Binary storage has different scaling, storage and caching needs from metadata.
+
+### 4.2 Gaps
+
+1. **No user lifecycle events.** User-management publishes follows only. Other services can't react when a user registers, changes their name or picture, or is deleted. For example, posts can't remove a deleted user's posts, and a future feed can't show author names without a synchronous call per post. Publish `UserRegistered`, `UserProfileUpdated` and `UserDeleted`.
+2. **No post or engagement events.** The README's feed and notification design depends on `PostCreated`, `PostLiked` and `CommentCreated` events. Posts publishes none yet. Add them through the outbox (§7.1).
+3. **Feed service missing.** That's expected at this stage. When it's added, keep it read-optimized: it consumes `PostCreated` and `UserFollowed`/`Unfollowed`, keeps per-user timelines in Redis sorted sets, and serves them without calling posts on each read.
+4. **Notifications is a skeleton.** It consumes and acknowledges messages but doesn't act on them. That's fine for now. It will eventually need its own store for notification state and preferences.
+5. **Cross-service references.** Posts stores `ownerId` and `userId` as plain UUIDs with no foreign keys. ✅ This is correct across service boundaries. The consequence is that posts must handle the "user deleted" event (item 1) to keep its data consistent.
+
+---
+
+## 5. Data Management
+
+### 5.1 Database per service
+
+| Aspect | Today | Best practice |
+|--------|-------|---------------|
+| Physical instance | One Postgres for all | Separate instances, or at least separate databases, when scale or isolation needs it |
+| Schema | One per service ✅ | – |
+| Credentials | One superuser (`POSTGRES_USER`) for every service | One role per service, granted only on its own schema |
+| DDL ownership | `db/ddl.sql` mounted into the shared container | Each service owns its migrations and applies them itself |
+| Test DDL | Hand-copied into each module | Generated from the same migrations |
+
+A shared instance is an acceptable cost saving early on. Shared credentials are not: any service can read or write any other's tables, so isolation is only a naming convention. Create `cdn_svc`, `user_mgmt_svc` and `posts_svc` roles, each with `USAGE` and DML on its own schema only.
+
+### 5.2 Consistency of denormalized counters
+
+User-management and posts handle the same problem in different ways:
+
+| | user-management (follows) | posts (likes, comments) |
+|-|---------------------------|-------------------------|
+| Isolation | `SERIALIZABLE` | default (`READ COMMITTED`) |
+| Counter update | read, modify, write the entity | atomic `UPDATE … SET n = n ± 1` |
+| Under concurrency | Postgres raises serialization failures. Nothing retries them, so they return 500. | Correct. Duplicate likes hit the unique constraint and return 409. |
+
+Adopt the posts approach in user-management. Use atomic increments with a `CHECK >= 0` guard, rely on the existing unique constraint on (`FOLLOWS_ID`, `FOLLOWED_ID`), and drop `SERIALIZABLE`. If `SERIALIZABLE` is kept, add retries for serialization failures, for example `@Retryable` on `CannotAcquireLockException` and `PessimisticLockingFailureException`.
+
+### 5.3 Schema evolution
+
+There is no Flyway or Liquibase. It is already on the README's TODO list. With several services sharing one Postgres, per-service migrations matter even more:
+- Each service needs its own history table, for example `flyway_schema_history` in its own schema.
+- Each service must be deployable without touching `db/ddl.sql`.
+- Testcontainers tests should run the real migrations instead of a copied DDL file.
+
+### 5.4 Data lifecycle
+
+- **Orphaned media.** An image stays in the CDN if the post insert fails, if a post is later deleted, or if a client uploads directly and never creates a post. Add a scheduled reconciliation job, as the README already plans. Better still, have the CDN track ownership state (`PENDING` → `ATTACHED`) driven by `PostCreated` and `PostDeleted` events. Images still `PENDING` after a TTL can be deleted safely.
+- **User deletion (GDPR).** Nothing propagates it yet. See §4.2.
+
+---
+
+## 6. Inter-Service Communication
+
+### 6.1 Synchronous identity lookup (highest-impact coupling)
+
+Posts calls `GET /users/v1/` on user-management for **every** write, only to turn the bearer token into an internal user UUID. This creates:
+
+- **Availability coupling.** Posts can't accept writes while user-management is down.
+- **Latency.** Every write pays an extra network round-trip plus a user-management database query, which isn't cached because `getLoggedInUser` isn't cached.
+- **Load amplification.** User-management handles traffic from every service's writes.
+
+**Recommendation.** Since the gateway will validate tokens, make it the single source of identity for downstream services:
+
+1. **Keep the internal user id in the identity provider.** At registration, user-management writes the new profile's UUID to a Keycloak user attribute, `momento_user_id`. A protocol mapper then adds that attribute to every access token issued from then on.
+2. **The gateway** validates the token and forwards trusted headers, for example `X-User-Id` with the internal UUID and `X-User-Sub`. It must strip any of these headers that arrive from clients.
+3. **Services** read `X-User-Id` directly, so posts no longer calls user-management. A shared argument resolver, `@CurrentUser UUID userId`, keeps controllers tidy.
+
+During the transition, posts can keep the current lookup as a fallback when the header is missing.
+
+### 6.2 Upload proxying
+
+The client sends the image to posts, and posts re-sends it to the CDN through Feign. This has three costs:
+- The bytes cross the network twice.
+- Posts buffers up to 5 MB per request in memory.
+- Posts' threads are tied up while the CDN processes the upload.
+
+Better patterns, in order of maturity:
+1. **Two-step upload through the gateway.** The client calls `POST /cdn/v1/assets/upload` and gets back an `assetId`. It then calls `POST /posts/v1/` with a JSON body containing `{assetId, caption}`. Posts checks that the asset exists and belongs to the user, either with a cheap metadata call or a local projection. Combined with `PENDING`/`ATTACHED` tracking (§5.4), this also solves orphaned uploads.
+2. **Pre-signed uploads to object storage**, once S3 or GCS replaces local disk (§12).
+
+### 6.3 Contracts
+
+Posts redefines user-management's and the CDN's DTOs by hand (`UserProfileDto`, `AssetDto`). Nothing detects drift between them. Two ways to fix it:
+- Publish OpenAPI specs from each service (springdoc is already there) and check them in CI, or generate clients from them.
+- Add consumer-driven contract tests (§17).
+
+Avoid sharing DTO jars between services: they couple release cycles.
+
+### 6.4 Synchronous vs asynchronous
+
+| Interaction | Today | Recommended |
+|-------------|-------|-------------|
+| Posts → resolve user | sync HTTP | None: identity comes from the gateway header (§6.1) |
+| Posts → upload media | sync HTTP proxy | Client uploads to the CDN directly (§6.2) |
+| UM → notify follow | async Kafka ✅ | Keep, via outbox |
+| Posts → feed, notifications | – | async Kafka (`PostCreated`, `PostLiked`, `CommentCreated`) |
+| Feed → author names | – | Local projection built from `UserProfileUpdated` events |
+
+The guiding rule: **commands may be synchronous, but cross-service data needed to serve reads should be replicated through events**, not fetched on every request.
+
+---
+
+## 7. Event-Driven Messaging
+
+### 7.1 Reliable publishing (dual write)
+
+`UserManagementServiceImpl.follow()` saves to Postgres and then calls `kafkaTemplate.send()` inside a `SERIALIZABLE` transaction. That leads to two failure modes:
+
+- **Commit fails after the send.** The event goes out, the follow is rolled back, and consumers act on a follow that never happened.
+- **The send fails.** The error is only logged, in the `whenComplete` callback. The follow exists, but nobody downstream ever hears about it.
+
+There is also a functional gap: **`unfollow()` publishes nothing**, so any consumer-side projection, such as a feed or follower counts, slowly drifts.
+
+**Recommendation: transactional outbox.**
+1. In the same database transaction as the business change, insert a row into `USER_MANAGEMENT.OUTBOX` with `id`, `aggregate_id`, `type`, `payload` and `created_at`.
+2. A relay publishes the outbox rows to Kafka and marks them sent. The relay can be Debezium CDC (best) or a scheduled poller using `SELECT … FOR UPDATE SKIP LOCKED`.
+3. Apply the same pattern in posts for its future events.
+
+### 7.2 Event design
+
+The current schema is `UserFollowAvro {follows: string, followed: string, date: int(date)}`.
+
+| Issue | Recommendation |
+|-------|----------------|
+| No event id, so consumers can't deduplicate | Add `eventId` (UUID) |
+| Date only, so the time of day is lost | Use `occurredAt` as `long` with `timestamp-millis` |
+| Follow only, and unfollow is implicit or missing | Add `type: enum {FOLLOWED, UNFOLLOWED}`, or use separate event types |
+| No producer or version metadata | Add `source` and `schemaVersion`, or rely on Schema Registry subjects with compatibility set to `BACKWARD` |
+| Schema copied into two modules | Keep schemas in one place, for example a `schemas/` directory or a small `momento-events` artifact that contains only `.avsc` files. Generate classes from it in each service. |
+| Record key is the `UserFollow.id` | Key by the aggregate whose events must stay in order. For per-recipient notifications, use `followed`, so all events for one user land in the same partition, in order. |
+
+Naming convention: topics as `<domain>.<entity>.<event>` (for example `user.follow.events`), events in past tense.
+
+### 7.3 Consumer robustness (notifications)
+
+| Aspect | Today | Recommendation |
+|--------|-------|----------------|
+| Ack mode | Manual ✅ | – |
+| Error handling | Spring Kafka's default handler: 10 attempts, then the record is logged and skipped (lost) | Configure `DefaultErrorHandler` with exponential backoff and a `DeadLetterPublishingRecoverer` publishing to `<topic>.DLT` |
+| Poison messages | A deserialization failure can stall the partition | Wrap the deserializer in `ErrorHandlingDeserializer` |
+| Idempotency | None | Store processed `eventId`s (or use natural keys and upserts) |
+| Concurrency | 3 | No more than the partition count. With auto-created topics that is 1 partition, so concurrency 3 is wasted. |
+
+### 7.4 Broker configuration
+
+`KAFKA_AUTO_CREATE_TOPICS_ENABLE=true` and replication factor 1 are fine for local development, but declare topics explicitly in code with `NewTopic` beans or IaC (partitions, replication ≥ 3, retention, `min.insync.replicas=2`). Set Schema Registry compatibility per subject.
+
+---
+
+## 8. API Gateway & Edge Concerns
+
+The planned gateway (Spring Cloud Gateway or Nginx) is the right place for:
+
+| Concern | Notes |
+|---------|-------|
+| Token validation | Planned. Validate against the IdP's JWKS with cached keys. |
+| Identity propagation | Forward `X-User-Id` and `X-User-Sub`. **Strip** the same headers on incoming client requests (§6.1). |
+| Routing | `/users/**` → user-management, `/posts/**` → posts, `/cdn/**` → cdn. |
+| Rate limiting | Per user, falling back to per IP. Spring Cloud Gateway's `RequestRateLimiter` can use the existing Redis. Use stricter limits for uploads and writes. |
+| Request size limits | Reject bodies over the limit at the edge, before they reach services. |
+| Correlation id | Generate `traceparent` (W3C) / `X-Request-Id` if absent (§10). |
+| CORS | Configure once, at the gateway. |
+| TLS termination | At the gateway or ingress. |
+| Static media | Serve `/cdn/v1/assets/**` from cache (Nginx or CDN edge) without reaching Spring (§12). |
+
+### 8.1 What the services must do for gateway-based trust to hold
+
+Delegating authentication to the gateway is a standard pattern, but it only works if the gateway can't be bypassed:
+
+1. **Don't publish service ports.** In `docker-compose.yml`, `cdn`, `user-management`, `notifications` and `posts` all map host ports. In production, only the gateway should be reachable from outside. Use an internal network, and Kubernetes `NetworkPolicy` to allow only gateway → services and the known service → service paths.
+2. **Never trust identity headers from outside.** The gateway strips them, and the services only accept them from the internal network.
+3. **Consider service identity later.** mTLS through a service mesh (Linkerd or Istio), or signed internal tokens, so a compromised pod can't impersonate the gateway.
+4. **Authorization stays in the services.** The gateway answers "who is this?". Ownership checks ("can this user edit this post?") belong in the owning service. Posts has no edit or delete endpoints yet; when they're added, they must check `ownerId == X-User-Id`.
+
+### 8.2 Backend-for-frontend / aggregation
+
+Clients will need composed views, such as a post together with its author's name and picture. Don't make the frontend call posts and user-management for every item. Either:
+- add an aggregation endpoint (a BFF or GraphQL layer behind the gateway), or
+- denormalize author summaries into posts or feed through `UserProfileUpdated` events (§4.2). This is preferred for read-heavy paths.
+
+---
+
+## 9. Resilience & Fault Tolerance
+
+| Mechanism | user-management | posts | cdn | notifications |
+|-----------|-----------------|-------|-----|---------------|
+| Timeouts on outbound calls | Redis 2 s ✅, Kafka defaults | Feign 2 s / 10 s ✅ | – | – |
+| Retries | Kafka producer ✅ | ❌ | – | Kafka defaults |
+| Circuit breaker | ❌ | ❌ | – | – |
+| Bulkhead | ❌ | ❌ | – | – |
+| Fallback / degradation | Redis errors tolerated ✅ | Downstream errors → clean 503 ✅ | – | – |
+| Error translation | ✅ | ✅ (`RemoteServiceErrorDecoder`) | ✅ | – |
+
+Recommendations:
+
+- **Add Resilience4j** (`spring-cloud-starter-circuitbreaker-resilience4j`) to posts' Feign clients:
+  - A circuit breaker per downstream service, so a failing user-management or CDN fails fast instead of tying up threads for the full timeout.
+  - Retries with jittered backoff, **only on idempotent calls** (GETs). Never automatically retry the upload POST.
+  - A bulkhead, meaning a limit on concurrent calls to each downstream, so a slow CDN can't exhaust posts' request threads.
+- After §6.1 and §6.2, posts has almost no synchronous dependencies left. That is the best resilience improvement available.
+- **Make write endpoints idempotent from the client's side.** Likes are already idempotent. For `POST /posts/v1/upload` (and the future create-post call), accept an `Idempotency-Key` header so client retries after a timeout don't create duplicate posts.
+- **Shut down gracefully.** Set `server.shutdown=graceful` and `spring.lifecycle.timeout-per-shutdown-phase` so rolling deployments finish in-flight requests and Kafka offsets are committed cleanly.
+- **Size the database pools deliberately.** User-management allows up to 20 connections. With several replicas of each service on one Postgres, the total can exceed `max_connections`. Budget pools per service, or add PgBouncer.
+
+---
+
+## 10. Observability
+
+There is currently none beyond plain log lines. This is the biggest operational gap, and the cheapest to close.
+
+| Pillar | Recommendation |
+|--------|----------------|
+| **Health** | Add `spring-boot-starter-actuator` to every service. Expose `/actuator/health/liveness` and `/actuator/health/readiness`, with database, Redis and Kafka indicators included in readiness. Use them in compose `healthcheck` / `depends_on: condition: service_healthy` and in Kubernetes probes. |
+| **Metrics** | Micrometer + Prometheus registry (`/actuator/prometheus`). Key signals: HTTP RED metrics per endpoint, Hikari pool usage, Feign client latency and errors, Kafka consumer lag, cache hit ratio, and CDN bytes served. |
+| **Tracing** | Micrometer Tracing + OpenTelemetry exporter (to Tempo, Jaeger or Zipkin). The W3C `traceparent` header propagates automatically through MVC, Feign and Kafka (enable observation on `KafkaTemplate` and listener containers). |
+| **Correlation in logs** | Include `traceId` and `spanId` in the log pattern. Spring Boot 3.4 can do this automatically once tracing is present. |
+| **Structured logs** | Spring Boot 3.4's built-in structured logging (`logging.structured.format.console=ecs` or `logstash`), shipped to Loki or ELK. |
+| **Dashboards & alerts** | A golden-signals dashboard per service. Alerts on 5xx rate, p99 latency, consumer lag, DLT growth and connection pool saturation. |
+
+---
+
+## 11. Security (beyond token validation)
+
+Token validation is deferred to the gateway (see the scope note). The remaining findings:
+
+| # | Finding | Severity | Recommendation |
+|---|---------|----------|----------------|
+| S1 | Services are reachable directly, bypassing the gateway | High | §8.1: internal networks, no published ports, NetworkPolicies. |
+| S2 | `.env` with database credentials is committed | High | Remove it from git (and rotate the credentials), commit a `.env.example`, and use a secret store (Kubernetes Secrets, Vault or SOPS) in deployed environments. |
+| S3 | Single Postgres superuser shared by all services | High | One least-privilege role per service (§5.1). |
+| S4 | **The full token is logged** when it can't be decoded (`JwtServiceImpl`: `"Invalid token: {}"`) | High | Never log credentials. Log a reason only. |
+| S5 | PII in logs (email in `register` / `getLoggedInUser` warnings) | Medium | Log internal ids, not email. |
+| S6 | Kafka PLAINTEXT, Redis without auth, Schema Registry open | Medium (prod) | SASL/TLS for Kafka, ACLs per service principal, Redis `requirepass` or ACL users with TLS, authentication on Schema Registry. |
+| S7 | Swagger UI exposed by every service | Low | Disable it in production (`springdoc.swagger-ui.enabled=false`), or publish one aggregated spec at the gateway behind authentication. |
+| S8 | Containers run as root | Medium | Add a non-root `USER` to the Dockerfiles, a read-only root filesystem where possible, and drop capabilities. |
+| S9 | No dependency/image scanning beyond OWASP DC | Low | Add container image scanning (Trivy) to CI. Generate an SBOM (CycloneDX plugin). |
+| S10 | Input hardening | ✅ | Strong validation everywhere: CDN magic-byte checks, UUID patterns, text sanitization, size limits. Keep it up. |
+
+---
+
+## 12. Media Storage & Delivery (CDN)
+
+The service called "cdn" is really a **media service**: it stores image files and their metadata. It is not a content delivery network.
+
+| Aspect | Today | Issue | Recommendation |
+|--------|-------|-------|----------------|
+| Storage | Local filesystem volume | The service is stateful, so it can't be scaled horizontally or rescheduled freely. A lost volume means lost data. | Object storage (S3, GCS or MinIO for local dev) behind a `StorageService` interface. |
+| Delivery | Spring MVC streams every file | Every image view uses an application thread and a database lookup. | Serve through a real CDN or an Nginx cache in front of object storage. The app only handles uploads and metadata. |
+| Cache headers | None | Browsers and proxies can't cache anything. | Files are content-addressed and never change, so send `Cache-Control: public, max-age=31536000, immutable` and an `ETag` (the content hash). |
+| Content-Type on GET | Always `image/png` (bug in `FileContentTypes.getContentType`) | JPEGs are served with the wrong type. | Use the `contentType` stored in the `ASSET` row. |
+| Deduplication | Global MD5 across all users | Two users share one asset. Deleting one user's image would affect the other. MD5 is collision-prone. | Deduplicate the stored bytes (keyed by SHA-256), but give each upload its own asset record with its own owner and lifecycle. |
+| Upload path | Proxied through posts | §6.2 | Upload directly (or with pre-signed URLs). Track `PENDING` → `ATTACHED`. |
+| Image processing | None | Clients download full-size originals. | Later: generate thumbnails and responsive sizes asynchronously after upload, triggered by an `AssetUploaded` event. |
+| Metadata uniqueness | `CONTENT_HASH` is `unique` in JPA but only indexed in the DDL | Concurrent duplicate uploads can create two rows. | Add the unique constraint in the migration. |
+
+---
+
+## 13. API Design
+
+| Aspect | Status | Notes |
+|--------|--------|-------|
+| Versioning in path (`/v1/`) | ✅ | Keep `v1` stable. Introduce `v2` only for breaking changes. |
+| Consistent error envelope + i18n | ✅ | Consider aligning with RFC 9457 (`application/problem+json`, which Spring supports natively) while keeping the `messages` map as an extension field. |
+| Resource-oriented verbs | 🟡 | Action URLs (`POST /{id}/like`, `POST /{id}/unlike`, `POST /{id}/follow`) work but are RPC-style. The REST-style equivalent is `PUT /posts/v1/{id}/likes/me` and `DELETE /posts/v1/{id}/likes/me`, and likewise for follows. Both are naturally idempotent. Optional, but decide before clients depend on the current form. |
+| Status codes | 🟡 | Creation returns `200`. `201 Created` with a `Location` header is more conventional. `400` is used for "unknown URL" in cdn and user-management (posts uses `404`). |
+| Pagination | 🟡 | Offset paging returning a bare JSON array. For feeds and timelines, use **cursor-based** paging (`?after=<createdAt,id>`), which stays stable while new items are inserted and is cheap on large tables. Return a page envelope (`items`, `nextCursor`). |
+| Upload API | 🟡 | Multipart to posts. See §6.2 for the two-step alternative. |
+| Mutation endpoints | 🟡 | No post deletion or editing yet. When added, they need ownership checks (§8.1) and should emit `PostDeleted` / `PostUpdated` events. |
+| API documentation | ✅ | springdoc in every REST service. Aggregate the specs at the gateway. |
+
+---
+
+## 14. Caching
+
+| Cache | Assessment |
+|-------|------------|
+| user-management `userCache` (Redis) | 🟡 It caches **JPA entities** (`UserProfile`) serialized with the Hibernate module. That ties the cache format to the entity and risks lazy-loading surprises. Cache the DTO (`UserProfileDto`) instead. Follow and unfollow change the counts but don't evict the entry, so cached profiles go stale for up to 60 minutes. Evict or update both affected users in `follow` and `unfollow`, or keep counts out of the cached object. `getLoggedInUser`, the hottest call (made by posts on every write), isn't cached. After §6.1 that call goes away. |
+| Error tolerance | ✅ A custom `CacheErrorHandler` makes Redis outages non-fatal. Good practice. |
+| HTTP caching | ❌ None for media (§12). Add `ETag` / `Cache-Control` to `GET /posts/v1/{id}` too, if read traffic grows. |
+| Future feed | Redis sorted sets per user, as planned. Use fan-out on write for normal users and fan-out on read for very high-follower accounts (hybrid). |
+
+---
+
+## 15. Configuration & Service Discovery
+
+- ✅ Configuration comes from environment variables with defaults (`${KAFKA_BOOTSTRAP_SERVERS:kafka:19092}`, `${CDN_URL:…}`), in line with 12-factor.
+- 🟡 Some values are hard-coded in properties files (`spring.data.redis.host=redis`, notifications' `bootstrap-servers: kafka:19092`). Move them all to placeholders with defaults.
+- 🟡 The README plans **Eureka** and **Spring Cloud Config**. If the target is **Kubernetes** (also in the README), both are redundant:
+  - Kubernetes `Service` DNS provides discovery and load balancing (Feign's `url` property already supports this).
+  - ConfigMaps and Secrets provide configuration. Spring Boot reads them through environment variables or `spring.config.import=configtree:`.
+
+  Adding Eureka and Config Server would mean running and securing two more components for no gain. Use them only if you deploy outside Kubernetes.
+- ❌ Secrets in a committed `.env` file. See S2.
+
+---
+
+## 16. Build, Deployment & Operations
+
+| Aspect | Status | Recommendation |
+|--------|--------|----------------|
+| Monorepo, one parent POM | ✅ (for this size) | Consistent versions and shared plugin config. CI rebuilds every module on every change. Use path filters per module once build times grow. |
+| Multi-stage Dockerfiles, JRE Alpine runtime | ✅ | Use Spring Boot layered jars (`java -Djarmode=tools … extract`) for better layer caching. Add a non-root `USER`. Use `HEALTHCHECK` (or Kubernetes probes) against Actuator. |
+| Image builds copy every module's POM | 🟡 | Required by the reactor. Acceptable. |
+| docker-compose `depends_on` | 🟡 | Without `condition: service_healthy`, services start before Postgres or Kafka are ready and crash-loop. Add healthchecks to `db` and `redis`, and wait on them. |
+| Host-specific volume (`C:/var/cdn/storage`) | ❌ | Use a named volume. It goes away entirely with object storage. |
+| CI pipeline | ✅ | Strong gates. Add an image build and scan stage, and a contract-test stage. The SpotBugs job currently fails on user-management (pre-existing, see `DOCUMENTATION.md`). |
+| Deployment target | Planned: Kubernetes | Deployments with ≥ 2 replicas for stateless services, `PodDisruptionBudget`, resource requests and limits, HPA on CPU or request rate, and readiness and liveness probes. The CDN can only scale once it uses object storage. |
+| Database migrations at deploy time | ❌ | Flyway on startup per service (§5.3), or as a pre-deploy job. |
+
+---
+
+## 17. Testing Strategy
+
+| Layer | Status | Notes |
+|-------|--------|-------|
+| Unit tests | ✅ | Validators and the error decoder. |
+| Integration tests (real Postgres, Kafka, Redis) | ✅ | Testcontainers in cdn, user-management and posts. |
+| Architecture tests | ✅ | ArchUnit layering, naming and DI rules in every module. Excellent. |
+| Mutation testing | ✅ | PIT with thresholds. |
+| **Contract tests** | ❌ | The posts ↔ user-management and posts ↔ cdn contracts are untested. Posts' tests mock the Feign clients, so a field rename in user-management would break production while every test stays green. Use Spring Cloud Contract (producer-side stubs) or Pact (consumer-driven), and add contract tests for the Avro events too (Schema Registry compatibility checks in CI). |
+| Messaging tests | 🟡 | The producer is tested in user-management. There is no consumer test in notifications. |
+| End-to-end / smoke | ❌ | A small suite against `docker compose up` covering register → upload → like → comment, run in CI before a release. |
+| Load tests | ❌ | Gatling is on the README's TODO list. Prioritize the feed and media paths. |
+| Resilience tests | ❌ | Once Resilience4j is in place, use Testcontainers Toxiproxy to inject latency and failures into downstream calls. |
+
+---
+
+## 18. Code Organization & Cross-Cutting Code
+
+- ✅ Identical internal layering in every service: controller → service → repository, with `*ControllerAPI` interfaces holding the OpenAPI annotations. This makes the code easy to navigate.
+- 🟡 **Duplication across services.** `GlobalExceptionHandler`, `ExceptionMessage`, `MessagesConfiguration`, `AbstractException`, page/paging validators, UUID validators and the ArchUnit test are copy-pasted, with small drifts (for example, 400 vs 404 for unknown URLs). In microservices, **some duplication is preferable to coupling services through shared business code.** Purely technical, stable building blocks are a reasonable exception. Options:
+  - Extract a small `momento-commons-web` library (error model, exception handler base, validators, `@CurrentUser` resolver), versioned and released separately. Services upgrade on their own schedule. It must contain no domain types.
+  - Or accept the duplication and keep the copies aligned with an ArchUnit/CI check.
+- 🟡 All services share the base package `gr.evansp.momento`. It works, because they're separate deployables, but per-service packages (`gr.evansp.momento.posts`) make logs, stack traces and any future shared library unambiguous.
+- ✅ Generated Avro classes are excluded from PMD. Consider generating them into `target/generated-sources` instead of committing them under `src/main/java`.
+
+---
+
+## 19. Target Architecture
+
+```mermaid
+graph LR
+    Client((Client))
+
+    subgraph Edge
+        CDNEDGE[CDN edge / Nginx cache]
+        GW[API Gateway<br/>JWT validation · X-User-Id · rate limit · tracing]
+    end
+
+    subgraph Services["Services (internal network only)"]
+        UM[user-management]
+        POSTS[posts]
+        MEDIA[media / cdn]
+        FEED[feed]
+        NOTIF[notifications]
+    end
+
+    subgraph Data
+        PGU[(PG: user_mgmt role)]
+        PGP[(PG: posts role)]
+        PGM[(PG: media role)]
+        OBJ[(Object storage)]
+        REDIS[(Redis<br/>cache · feeds · rate limits)]
+        KAFKA[[Kafka<br/>user.* · post.* · media.*<br/>+ DLTs]]
+    end
+
+    Client -- "GET images" --> CDNEDGE --> OBJ
+    Client --> GW
+    GW --> UM & POSTS & MEDIA & FEED & NOTIF
+
+    UM --> PGU
+    POSTS --> PGP
+    MEDIA --> PGM
+    MEDIA --> OBJ
+    FEED --> REDIS
+    UM --> REDIS
+
+    UM -- "outbox: UserRegistered/Updated/Deleted,<br/>UserFollowed/Unfollowed" --> KAFKA
+    POSTS -- "outbox: PostCreated/Deleted,<br/>PostLiked, CommentCreated" --> KAFKA
+    MEDIA -- "AssetUploaded" --> KAFKA
+    KAFKA --> FEED & NOTIF
+    KAFKA -- "PostCreated/Deleted" --> MEDIA
+    KAFKA -- "UserDeleted" --> POSTS
+```
+
+Key properties of the target:
+- **No synchronous service-to-service calls on the hot path.** Identity comes from the gateway. Cross-service data arrives as events.
+- **Every state change that others care about is published reliably** through an outbox, with versioned and deduplicable events.
+- **Each service owns its data and migrations**, with least-privilege credentials.
+- **Media is served from object storage through an edge cache.** The media service handles only uploads, metadata and lifecycle.
+- **Every service is observable**: health, metrics, traces and structured logs correlated by trace id.
+
+---
+
+## 20. Prioritized Roadmap
+
+### Phase 1: Foundations (low effort, high value)
+
+| # | Action | Sections |
+|---|--------|----------|
+| 1 | Add Actuator (liveness and readiness), Micrometer + Prometheus, and Micrometer Tracing (OTel) with `traceId` in logs, to all services | §10 |
+| 2 | Stop logging tokens and emails. Remove `.env` from git, rotate the credentials, add `.env.example` | §11 S2, S4, S5 |
+| 3 | Unpublish service ports in compose except for local debugging. Add healthchecks and `condition: service_healthy` | §8.1, §16 |
+| 4 | One Postgres role per service. Flyway migrations per service, used by Testcontainers too | §5.1, §5.3 |
+| 5 | Fix the CDN content type, add immutable `Cache-Control` and `ETag`, add the `CONTENT_HASH` unique constraint | §12 |
+
+### Phase 2: Decoupling & reliability
+
+| # | Action | Sections |
+|---|--------|----------|
+| 6 | Gateway identity propagation (`X-User-Id` from an IdP attribute). Remove posts → user-management calls | §6.1, §8 |
+| 7 | Transactional outbox in user-management. Publish unfollows. Version the event schema (`eventId`, `occurredAt`, `type`). Keep schemas in one place | §7.1, §7.2 |
+| 8 | Notifications: `DefaultErrorHandler` + DLT, `ErrorHandlingDeserializer`, idempotent processing. Declare topics explicitly | §7.3, §7.4 |
+| 9 | User-management: atomic counter updates (drop `SERIALIZABLE` or add retries). Cache DTOs and evict on follow/unfollow | §5.2, §14 |
+| 10 | Resilience4j circuit breakers and bulkheads on the remaining Feign calls. Graceful shutdown | §9 |
+| 11 | Contract tests (Spring Cloud Contract or Pact), plus Schema Registry compatibility checks in CI | §17 |
+
+### Phase 3: Scale & features
+
+| # | Action | Sections |
+|---|--------|----------|
+| 12 | Object storage for media, an edge cache for delivery, and a two-step or pre-signed upload with `PENDING` → `ATTACHED` lifecycle | §6.2, §12 |
+| 13 | Post and user lifecycle events (`PostCreated/Deleted`, `PostLiked`, `CommentCreated`, `UserRegistered/Updated/Deleted`) through the outbox | §4.2 |
+| 14 | Feed service (Redis sorted sets, hybrid fan-out), cursor-based pagination | §4.2, §13, §14 |
+| 15 | Kubernetes manifests (probes, HPA, PDB, NetworkPolicies). Skip Eureka and Config Server | §15, §16 |
+| 16 | End-to-end smoke tests, Gatling load tests, Toxiproxy resilience tests | §17 |
