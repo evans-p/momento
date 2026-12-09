@@ -27,7 +27,7 @@ public class FileValidator implements ConstraintValidator<ValidFile, MultipartFi
         || file.getOriginalFilename().isBlank()
         || !file.getOriginalFilename().contains(".")
         || file.getOriginalFilename()
-            .substring(file.getOriginalFilename().lastIndexOf(".") + 1)
+            .substring(file.getOriginalFilename().lastIndexOf('.') + 1)
             .isBlank()) {
       isValid = buildConstraintViolationMessage(ValidationConstants.FAULTY_FILE_NAME, context);
     }
@@ -45,7 +45,7 @@ public class FileValidator implements ConstraintValidator<ValidFile, MultipartFi
                   t ->
                       t.b.contains(
                           file.getOriginalFilename()
-                              .substring(file.getOriginalFilename().lastIndexOf(".") + 1)))
+                              .substring(file.getOriginalFilename().lastIndexOf('.') + 1)))
               .count()
           == 0) {
         isValid = buildConstraintViolationMessage(ValidationConstants.TYPE_MISMATCH, context);

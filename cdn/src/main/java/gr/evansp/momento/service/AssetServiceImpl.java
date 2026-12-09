@@ -68,7 +68,7 @@ public class AssetServiceImpl implements AssetService {
       }
 
       String fileExtension =
-          file.getOriginalFilename().substring(file.getOriginalFilename().lastIndexOf("."));
+          file.getOriginalFilename().substring(file.getOriginalFilename().lastIndexOf('.'));
       String storedFilename = UUID.randomUUID() + "-" + contentHash.substring(0, 8) + fileExtension;
 
       String fullPath = storageLocation + "/";
@@ -81,7 +81,7 @@ public class AssetServiceImpl implements AssetService {
 
     } catch (IOException e) {
       log.warn("uploadAsset: failed storing file: {}.", file);
-      throw new InternalServiceException(FILE_PROCESS_FAILED, null);
+      throw new InternalServiceException(FILE_PROCESS_FAILED, null, e);
     }
   }
 

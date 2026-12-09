@@ -31,7 +31,7 @@ public class FileNameValidator implements ConstraintValidator<ValidFileName, Str
     FileContentTypes.getValidMedia().stream()
         .map(t -> t.b)
         .flatMap(Set::stream)
-        .forEach((type) -> builder.append(type).append("|"));
+        .forEach((type) -> builder.append(type).append('|'));
 
     builder.deleteCharAt(builder.length() - 1);
     return builder.append(")$").toString();

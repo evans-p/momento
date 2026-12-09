@@ -314,9 +314,10 @@
                         <rulesets>
                             <ruleset>${maven.multiModuleProjectDirectory}/pmd-ruleset.xml</ruleset>
                         </rulesets>
-                        <excludeRoots>
-                            <excludeRoot>${project.basedir}/src/main/java/gr/evansp/momento/avro</excludeRoot>
-                        </excludeRoots>
+                        <!-- Avro classes are generated into src/main/java, so excludeRoots cannot skip them -->
+                        <excludes>
+                            <exclude>**/gr/evansp/momento/avro/**</exclude>
+                        </excludes>
                     </configuration>
                     <executions>
                         <execution>

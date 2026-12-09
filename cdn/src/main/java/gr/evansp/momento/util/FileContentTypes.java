@@ -12,6 +12,9 @@ public class FileContentTypes {
     // EMPTY
   }
 
+  /** Minimum number of bytes needed to inspect a file's magic number. */
+  private static final int MIN_HEADER_LENGTH = 4;
+
   private static final Set<Triple<String, Set<String>, MediaType>> VALID_MEDIA = initializeMedia();
 
   private static Set<Triple<String, Set<String>, MediaType>> initializeMedia() {
@@ -36,7 +39,7 @@ public class FileContentTypes {
    * @return {@link MediaType}.
    */
   public static MediaType getContentType(String fileName) {
-    String extension = fileName.substring(fileName.lastIndexOf("."));
+    String extension = fileName.substring(fileName.lastIndexOf('.'));
 
     return VALID_MEDIA.stream()
         .filter(t -> t.b.contains(extension))
@@ -52,7 +55,7 @@ public class FileContentTypes {
    * @return {@link MediaType} extension or null.
    */
   public static String getContentTypeAsString(byte[] fileData) {
-    if (fileData.length <= 4) {
+    if (fileData.length <= MIN_HEADER_LENGTH) {
       return null;
     }
 

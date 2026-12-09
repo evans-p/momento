@@ -41,6 +41,7 @@ public class UserFollow {
   @Column(name = "CREATED_AT", nullable = false)
   private OffsetDateTime createdAt = OffsetDateTime.now();
 
+  @Override
   public boolean equals(Object o) {
     if (o == null || getClass() != o.getClass()) return false;
 

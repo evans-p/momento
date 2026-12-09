@@ -17,6 +17,12 @@ import org.owasp.html.Sanitizers;
 public class UserProfileDtoValidator
     implements ConstraintValidator<ValidUpdateUserProfileDto, UpdateUserProfileDto> {
 
+  /** Maximum allowed length (exclusive) of the profile picture URL. */
+  private static final int MAX_URL_LENGTH = 2048;
+
+  /** Maximum allowed length (exclusive) of first and last names. */
+  private static final int MAX_NAME_LENGTH = 512;
+
   private static final PolicyFactory POLICY =
       Sanitizers.FORMATTING
           .and(Sanitizers.LINKS)
@@ -87,7 +93,7 @@ public class UserProfileDtoValidator
 
     boolean isValid = true;
 
-    if (value.length() >= 2048) {
+    if (value.length() >= MAX_URL_LENGTH) {
       isValid = buildConstraintViolationMessage(URL_TOO_LONG, context);
     }
 
@@ -145,7 +151,7 @@ public class UserProfileDtoValidator
     if (name == null || name.isBlank()) {
       isValid = buildConstraintViolationMessage(emptyCode, context);
     } else {
-      if (name.length() >= 512) {
+      if (name.length() >= MAX_NAME_LENGTH) {
         isValid = buildConstraintViolationMessage(tooLongCode, context);
       }
 
