@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  JPA entities have to expose their associations through getters/setters, so the
+  "may expose internal representation" checks are excluded for the model package only.
+-->
+<FindBugsFilter>
+    <Match>
+        <Package name="gr.evansp.momento.model"/>
+        <Bug pattern="EI_EXPOSE_REP,EI_EXPOSE_REP2"/>
+    </Match>
+</FindBugsFilter>

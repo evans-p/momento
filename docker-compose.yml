@@ -50,6 +50,26 @@ services:
       - schema-registry
       - redis
 
+  posts:
+    build:
+      context: .
+      dockerfile: posts/Dockerfile
+    container_name: posts
+    env_file:
+      - .env
+    environment:
+      - SPRING_DATASOURCE_URL=${POSTGRES_URL}
+      - SPRING_DATASOURCE_USERNAME=${POSTGRES_USER}
+      - SPRING_DATASOURCE_PASSWORD=${POSTGRES_PASSWORD}
+      - USER_MANAGEMENT_URL=http://user-management:8080
+      - CDN_URL=http://cdn:8080
+    ports:
+      - "8084:8080"
+    depends_on:
+      - db
+      - cdn
+      - user-management
+
   db:
     image: postgres:14
     container_name: db
