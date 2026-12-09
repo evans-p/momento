@@ -6,6 +6,7 @@ import gr.evansp.momento.service.AssetService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -39,7 +40,7 @@ public class CDNController implements CDNControllerAPI {
     FileWithContentType bean = service.getFileByName(fileName);
 
     return ResponseEntity.ok()
-        .contentType(bean.contentType())
+        .contentType(MediaType.parseMediaType(bean.contentType()))
         .contentLength(bean.file().length())
         .body(new FileSystemResource(bean.file()));
   }

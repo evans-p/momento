@@ -23,33 +23,22 @@ public class FileValidator implements ConstraintValidator<ValidFile, MultipartFi
       return buildConstraintViolationMessage(ValidationConstants.EMPTY_FILE, context);
     }
 
-    if (file.getOriginalFilename() == null
-        || file.getOriginalFilename().isBlank()
-        || !file.getOriginalFilename().contains(".")
-        || file.getOriginalFilename()
-            .substring(file.getOriginalFilename().lastIndexOf('.') + 1)
-            .isBlank()) {
+    String contentType = file.getContentType();
+    String extension = extractExtension(file.getOriginalFilename());
+
+    if (extension == null) {
       isValid = buildConstraintViolationMessage(ValidationConstants.FAULTY_FILE_NAME, context);
     }
 
-    if (file.getContentType() == null
-        || FileContentTypes.getValidMedia().stream()
-            .noneMatch(t -> t.a.equals(file.getContentType()))) {
+    if (contentType == null
+        || FileContentTypes.getValidMedia().stream().noneMatch(t -> t.a.equals(contentType))) {
       isValid = buildConstraintViolationMessage(ValidationConstants.INVALID_CONTENT_TYPE, context);
     }
 
-    if (isValid) {
-      if (FileContentTypes.getValidMedia().stream()
-              .filter(t -> t.a.equals(file.getContentType()))
-              .filter(
-                  t ->
-                      t.b.contains(
-                          file.getOriginalFilename()
-                              .substring(file.getOriginalFilename().lastIndexOf('.') + 1)))
-              .count()
-          == 0) {
-        isValid = buildConstraintViolationMessage(ValidationConstants.TYPE_MISMATCH, context);
-      }
+    if (isValid
+        && FileContentTypes.getValidMedia().stream()
+            .noneMatch(t -> t.a.equals(contentType) && t.b.contains(extension))) {
+      isValid = buildConstraintViolationMessage(ValidationConstants.TYPE_MISMATCH, context);
     }
 
     if (isValid) {
@@ -68,8 +57,8 @@ public class FileValidator implements ConstraintValidator<ValidFile, MultipartFi
               buildConstraintViolationMessage(ValidationConstants.INVALID_FILE_CONTENT, context);
         }
 
-        if (file.getContentType() != null
-            && !file.getContentType().equals(FileContentTypes.getContentTypeAsString(data))) {
+        if (contentType != null
+            && !contentType.equals(FileContentTypes.getContentTypeAsString(data))) {
           isValid =
               buildConstraintViolationMessage(ValidationConstants.INVALID_FILE_CONTENT, context);
         }
@@ -80,6 +69,20 @@ public class FileValidator implements ConstraintValidator<ValidFile, MultipartFi
     }
 
     return isValid;
+  }
+
+  /**
+   * Extracts the extension (without the dot) of a file name.
+   *
+   * @param fileName file name, possibly null.
+   * @return the extension, or null if the file name is blank, has no '.', or has a blank extension.
+   */
+  private static String extractExtension(String fileName) {
+    if (fileName == null || fileName.isBlank() || fileName.indexOf('.') < 0) {
+      return null;
+    }
+    String extension = fileName.substring(fileName.lastIndexOf('.') + 1);
+    return extension.isBlank() ? null : extension;
   }
 
   /**

@@ -1,6 +1,7 @@
 package gr.evansp.momento.util;
 
 import gr.evansp.momento.annotation.ValidFileName;
+import java.util.Collections;
 import java.util.Set;
 import org.antlr.v4.runtime.misc.Triple;
 import org.springframework.http.MediaType;
@@ -27,7 +28,7 @@ public class FileContentTypes {
   }
 
   public static Set<Triple<String, Set<String>, MediaType>> getValidMedia() {
-    return VALID_MEDIA;
+    return Collections.unmodifiableSet(VALID_MEDIA);
   }
 
   /**
@@ -36,16 +37,16 @@ public class FileContentTypes {
    * MediaType#IMAGE_PNG}.
    *
    * @param fileName example 'lucky.png'
-   * @return {@link MediaType}.
+   * @return {@link MediaType} value, e.g. {@link MediaType#IMAGE_PNG_VALUE}.
    */
-  public static MediaType getContentType(String fileName) {
+  public static String getContentType(String fileName) {
     String extension = fileName.substring(fileName.lastIndexOf('.'));
 
     return VALID_MEDIA.stream()
         .filter(t -> t.b.contains(extension))
-        .map(t -> t.c)
+        .map(t -> t.a)
         .findFirst()
-        .orElse(MediaType.IMAGE_PNG);
+        .orElse(MediaType.IMAGE_PNG_VALUE);
   }
 
   /**
