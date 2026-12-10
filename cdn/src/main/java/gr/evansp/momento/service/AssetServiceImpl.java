@@ -17,6 +17,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.nio.file.StandardCopyOption;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import lombok.extern.slf4j.Slf4j;
@@ -67,8 +68,10 @@ public class AssetServiceImpl implements AssetService {
         return AssetDto.of(existingAsset.get());
       }
 
-      String fileExtension =
-          file.getOriginalFilename().substring(file.getOriginalFilename().lastIndexOf("."));
+      // Never null here: the file name has already been checked by @ValidFile.
+      String originalFilename =
+          Objects.requireNonNull(file.getOriginalFilename(), "originalFilename");
+      String fileExtension = originalFilename.substring(originalFilename.lastIndexOf('.'));
       String storedFilename = UUID.randomUUID() + "-" + contentHash.substring(0, 8) + fileExtension;
 
       String fullPath = storageLocation + "/";
@@ -81,7 +84,7 @@ public class AssetServiceImpl implements AssetService {
 
     } catch (IOException e) {
       log.warn("uploadAsset: failed storing file: {}.", file);
-      throw new InternalServiceException(FILE_PROCESS_FAILED, null);
+      throw new InternalServiceException(FILE_PROCESS_FAILED, null, e);
     }
   }
 

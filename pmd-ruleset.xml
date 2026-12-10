@@ -14,6 +14,13 @@
     <rule ref="category/java/errorprone.xml">
         <exclude name="MissingSerialVersionUID"/>
         <exclude name="NonSerializableClass"/>
+        <exclude name="AvoidDuplicateLiterals"/>
+    </rule>
+    <!-- OpenAPI/Spring annotations legitimately repeat literals ("200", "application/json", "Authorization"...) -->
+    <rule ref="category/java/errorprone.xml/AvoidDuplicateLiterals">
+        <properties>
+            <property name="skipAnnotations" value="true"/>
+        </properties>
     </rule>
     <rule ref="category/java/multithreading.xml">
         <exclude name="DoNotUseThreads"/>

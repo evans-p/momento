@@ -5,8 +5,8 @@ import gr.evansp.momento.dto.AssetDto;
 import gr.evansp.momento.service.AssetService;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.io.FileSystemResource;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -28,20 +28,19 @@ public class CDNController implements CDNControllerAPI {
     this.service = service;
   }
 
+  @Override
   @PostMapping("upload")
   public ResponseEntity<AssetDto> upload(@RequestParam("file") MultipartFile file) {
     return new ResponseEntity<>(service.uploadAsset(file), HttpStatus.OK);
   }
 
+  @Override
   @GetMapping("{fileName}")
   public ResponseEntity<FileSystemResource> getFile(@PathVariable String fileName) {
     FileWithContentType bean = service.getFileByName(fileName);
 
-    HttpHeaders headers = new HttpHeaders();
-    headers.setContentType(bean.contentType());
-
     return ResponseEntity.ok()
-        .headers(headers)
+        .contentType(MediaType.parseMediaType(bean.contentType()))
         .contentLength(bean.file().length())
         .body(new FileSystemResource(bean.file()));
   }

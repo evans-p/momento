@@ -45,12 +45,26 @@ public class AssetMetadataServiceImpl implements AssetMetadataService {
       return assetRepository.save(asset);
     } catch (Exception e) {
       log.warn("uploadAsset: failed saving asset metadata: {}.", asset);
-      try {
-        Files.deleteIfExists(Paths.get(storageLocation + "/", storedFilename));
-      } catch (IOException ex) {
-        throw new InternalServiceException(FILE_PROCESS_FAILED, null);
-      }
-      throw new InternalServiceException(FILE_PROCESS_FAILED, null);
+      InternalServiceException exception =
+          new InternalServiceException(FILE_PROCESS_FAILED, null, e);
+      deleteStoredFile(storedFilename, exception);
+      throw exception;
+    }
+  }
+
+  /**
+   * Removes an already stored file, after its metadata could not be persisted. A failure to delete
+   * is attached to the given exception as suppressed, so that no stack trace is lost.
+   *
+   * @param storedFilename name of the stored file.
+   * @param exception exception that will be thrown to the caller.
+   */
+  private void deleteStoredFile(String storedFilename, InternalServiceException exception) {
+    try {
+      Files.deleteIfExists(Paths.get(storageLocation + "/", storedFilename));
+    } catch (IOException ex) {
+      log.warn("uploadAsset: failed deleting stored file: {}.", storedFilename);
+      exception.addSuppressed(ex);
     }
   }
 }

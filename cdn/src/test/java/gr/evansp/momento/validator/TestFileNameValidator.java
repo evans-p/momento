@@ -1,10 +1,16 @@
 package gr.evansp.momento.validator;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import gr.evansp.momento.AbstractUnitTest;
 import gr.evansp.momento.annotation.ValidFileName;
 import jakarta.validation.ConstraintValidatorContext;
+import jakarta.validation.ConstraintValidatorContext.ConstraintViolationBuilder;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validation;
 import jakarta.validation.Validator;
@@ -128,6 +134,23 @@ class TestFileNameValidator extends AbstractUnitTest {
 
       assertEquals(0, violations.size());
     }
+  }
+
+  /**
+   * Test for {@link FileNameValidator#isValid(String, ConstraintValidatorContext)}. The default
+   * violation is replaced by the custom one.
+   */
+  @Test
+  public void testIsValid_replacesDefaultViolation() {
+    ConstraintValidatorContext context = mock(ConstraintValidatorContext.class);
+    ConstraintViolationBuilder builder = mock(ConstraintViolationBuilder.class);
+    when(context.buildConstraintViolationWithTemplate(anyString())).thenReturn(builder);
+
+    assertFalse(new FileNameValidator().isValid("invalid", context));
+
+    verify(context).disableDefaultConstraintViolation();
+    verify(context).buildConstraintViolationWithTemplate("{faulty.file.name}");
+    verify(builder).addConstraintViolation();
   }
 
   @Setter

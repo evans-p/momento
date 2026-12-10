@@ -1,6 +1,7 @@
 package gr.evansp.momento.util;
 
 import gr.evansp.momento.annotation.ValidFileName;
+import java.util.Collections;
 import java.util.Set;
 import org.antlr.v4.runtime.misc.Triple;
 import org.springframework.http.MediaType;
@@ -11,6 +12,9 @@ public class FileContentTypes {
   private FileContentTypes() {
     // EMPTY
   }
+
+  /** Minimum number of bytes needed to inspect a file's magic number. */
+  private static final int MIN_HEADER_LENGTH = 4;
 
   private static final Set<Triple<String, Set<String>, MediaType>> VALID_MEDIA = initializeMedia();
 
@@ -24,7 +28,7 @@ public class FileContentTypes {
   }
 
   public static Set<Triple<String, Set<String>, MediaType>> getValidMedia() {
-    return VALID_MEDIA;
+    return Collections.unmodifiableSet(VALID_MEDIA);
   }
 
   /**
@@ -33,16 +37,16 @@ public class FileContentTypes {
    * MediaType#IMAGE_PNG}.
    *
    * @param fileName example 'lucky.png'
-   * @return {@link MediaType}.
+   * @return {@link MediaType} value, e.g. {@link MediaType#IMAGE_PNG_VALUE}.
    */
-  public static MediaType getContentType(String fileName) {
-    String extension = fileName.substring(fileName.lastIndexOf("."));
+  public static String getContentType(String fileName) {
+    String extension = fileName.substring(fileName.lastIndexOf('.') + 1);
 
     return VALID_MEDIA.stream()
         .filter(t -> t.b.contains(extension))
-        .map(t -> t.c)
+        .map(t -> t.a)
         .findFirst()
-        .orElse(MediaType.IMAGE_PNG);
+        .orElse(MediaType.IMAGE_PNG_VALUE);
   }
 
   /**
@@ -52,7 +56,7 @@ public class FileContentTypes {
    * @return {@link MediaType} extension or null.
    */
   public static String getContentTypeAsString(byte[] fileData) {
-    if (fileData.length <= 4) {
+    if (fileData.length <= MIN_HEADER_LENGTH) {
       return null;
     }
 

@@ -17,6 +17,15 @@ import org.owasp.html.Sanitizers;
 public class UserProfileDtoValidator
     implements ConstraintValidator<ValidUpdateUserProfileDto, UpdateUserProfileDto> {
 
+  /** Maximum allowed length (exclusive) of the profile picture URL. */
+  private static final int MAX_URL_LENGTH = 2048;
+
+  /** Group of {@link #URL_REGEX} that captures the host. */
+  private static final int HOST_GROUP = 2;
+
+  /** Maximum allowed length (exclusive) of first and last names. */
+  private static final int MAX_NAME_LENGTH = 512;
+
   private static final PolicyFactory POLICY =
       Sanitizers.FORMATTING
           .and(Sanitizers.LINKS)
@@ -46,7 +55,8 @@ public class UserProfileDtoValidator
   public boolean isValid(UpdateUserProfileDto profileDto, ConstraintValidatorContext context) {
 
     if (profileDto == null) {
-      return buildConstraintViolationMessage(INVALID_INPUT, context);
+      addViolation(INVALID_INPUT, context);
+      return false;
     }
 
     boolean validateFirstName =
@@ -81,51 +91,25 @@ public class UserProfileDtoValidator
       return true;
     }
 
-    if (value.isBlank()) {
-      return buildConstraintViolationMessage(INVALID_URL, context);
+    // Checked first: matching URL_REGEX against very long input overflows the stack.
+    if (value.length() >= MAX_URL_LENGTH) {
+      addViolation(URL_TOO_LONG, context);
+      return false;
     }
 
-    boolean isValid = true;
-
-    if (value.length() >= 2048) {
-      isValid = buildConstraintViolationMessage(URL_TOO_LONG, context);
+    // Blank values never match the URL pattern.
+    Matcher matcher = URL_REGEX.matcher(value);
+    if (!matcher.matches()) {
+      addViolation(INVALID_URL, context);
+      return false;
     }
 
-    ValueHolder values = parseUrl(value);
-    if (values == null) {
-      return buildConstraintViolationMessage(INVALID_URL, context);
+    if (!DomainNameUtil.isValidDomainAddress(matcher.group(HOST_GROUP))) {
+      addViolation(INVALID_DOMAIN_ADDRESS, context);
+      return false;
     }
 
-    if (!DomainNameUtil.isValidDomainAddress(values.host())) {
-      isValid = buildConstraintViolationMessage(INVALID_DOMAIN_ADDRESS, context);
-    }
-
-    return isValid;
-  }
-
-  /**
-   * Parses URL from string.
-   *
-   * @param stringUrl stringUrl
-   * @return {@link ValueHolder}.
-   */
-  private ValueHolder parseUrl(String stringUrl) {
-    ValueHolder valueHolder = null;
-
-    Matcher regexpMatcher = URL_REGEX.matcher(stringUrl);
-    if (regexpMatcher.matches()) {
-      String protocol = regexpMatcher.group(1);
-      String host = regexpMatcher.group(2);
-
-      int port = -1;
-      String portMatch = regexpMatcher.group(3);
-      if (portMatch != null) {
-        port = Integer.parseInt(portMatch);
-      }
-      valueHolder = new ValueHolder(protocol, host, port);
-    }
-
-    return valueHolder;
+    return true;
   }
 
   /**
@@ -143,14 +127,18 @@ public class UserProfileDtoValidator
       String invalidCharactersCode) {
     boolean isValid = true;
     if (name == null || name.isBlank()) {
-      isValid = buildConstraintViolationMessage(emptyCode, context);
+      addViolation(emptyCode, context);
+      isValid = false;
     } else {
-      if (name.length() >= 512) {
-        isValid = buildConstraintViolationMessage(tooLongCode, context);
+      if (name.length() >= MAX_NAME_LENGTH) {
+        addViolation(tooLongCode, context);
+        isValid = false;
       }
 
+      // Both checks are needed: each one rejects characters the other accepts.
       if (!POLICY.sanitize(name).equals(name) || !Encode.forHtml(name).equals(name)) {
-        isValid = buildConstraintViolationMessage(invalidCharactersCode, context);
+        addViolation(invalidCharactersCode, context);
+        isValid = false;
       }
     }
 
@@ -158,28 +146,13 @@ public class UserProfileDtoValidator
   }
 
   /**
-   * Build a validation message.
+   * Adds a validation message, replacing the default one.
    *
    * @param messageCode messageCode
    * @param context context
-   * @return false
    */
-  private boolean buildConstraintViolationMessage(
-      String messageCode, ConstraintValidatorContext context) {
+  private void addViolation(String messageCode, ConstraintValidatorContext context) {
     context.disableDefaultConstraintViolation();
     context.buildConstraintViolationWithTemplate(messageCode).addConstraintViolation();
-
-    return false;
-  }
-
-  /**
-   * {@link ValueHolder}.
-   *
-   * @param protocol protocol
-   * @param host host
-   * @param port port
-   */
-  private record ValueHolder(String protocol, String host, int port) {
-    // EMPTY
   }
 }

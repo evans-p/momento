@@ -7,6 +7,6 @@ import org.springframework.http.MediaType;
  * FileWithMediaType
  *
  * @param file {@link File}
- * @param contentType {@link MediaType}
+ * @param contentType {@link MediaType} as string, e.g. {@link MediaType#IMAGE_PNG_VALUE}.
  */
-public record FileWithContentType(File file, MediaType contentType) {}
+public record FileWithContentType(File file, String contentType) {}

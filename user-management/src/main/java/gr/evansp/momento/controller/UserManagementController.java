@@ -31,6 +31,7 @@ public class UserManagementController implements UserManagementControllerAPI {
     this.service = service;
   }
 
+  @Override
   @PostMapping("register")
   public ResponseEntity<UserProfileDto> registerUser(
       @RequestHeader("Authorization") String authorizationHeader) {
@@ -40,6 +41,7 @@ public class UserManagementController implements UserManagementControllerAPI {
     return new ResponseEntity<>(service.register(jwtToken), HttpStatus.OK);
   }
 
+  @Override
   @GetMapping("")
   public ResponseEntity<UserProfileDto> getLoggedInUser(
       @RequestHeader("Authorization") String authorizationHeader) {
@@ -49,6 +51,7 @@ public class UserManagementController implements UserManagementControllerAPI {
     return new ResponseEntity<>(service.getLoggedInUser(jwtToken), HttpStatus.OK);
   }
 
+  @Override
   @GetMapping("followers")
   public ResponseEntity<List<UserProfileDto>> getLoggedInUserFollowers(
       @RequestHeader("Authorization") String authorizationHeader,
@@ -60,6 +63,7 @@ public class UserManagementController implements UserManagementControllerAPI {
         service.getLoggedInUserFollowed(jwtToken, page, size), HttpStatus.OK);
   }
 
+  @Override
   @GetMapping("follows")
   public ResponseEntity<List<UserProfileDto>> getLoggedInUserFollows(
       @RequestHeader("Authorization") String authorizationHeader,
@@ -71,6 +75,7 @@ public class UserManagementController implements UserManagementControllerAPI {
         service.getLoggedInUserFollows(jwtToken, page, size), HttpStatus.OK);
   }
 
+  @Override
   @PutMapping("")
   public ResponseEntity<UserProfileDto> updateUser(
       @RequestBody UpdateUserProfileDto userProfileDto,
@@ -80,12 +85,14 @@ public class UserManagementController implements UserManagementControllerAPI {
     return new ResponseEntity<>(service.updateProfile(jwtToken, userProfileDto), HttpStatus.OK);
   }
 
+  @Override
   @GetMapping("{userId}")
   public ResponseEntity<UserProfileDto> getUser(@PathVariable String userId) {
 
     return new ResponseEntity<>(service.getUser(userId), HttpStatus.OK);
   }
 
+  @Override
   @GetMapping("{userId}/followers")
   public ResponseEntity<List<UserProfileDto>> getFollowers(
       @PathVariable String userId,
@@ -95,6 +102,7 @@ public class UserManagementController implements UserManagementControllerAPI {
     return new ResponseEntity<>(service.getFollowed(userId, page, size), HttpStatus.OK);
   }
 
+  @Override
   @GetMapping("{userId}/follows")
   public ResponseEntity<List<UserProfileDto>> getFollows(
       @PathVariable String userId,
@@ -104,6 +112,7 @@ public class UserManagementController implements UserManagementControllerAPI {
     return new ResponseEntity<>(service.getFollows(userId, page, size), HttpStatus.OK);
   }
 
+  @Override
   @PostMapping("{userId}/follow")
   public ResponseEntity<UserFollowDto> follow(
       @PathVariable String userId, @RequestHeader("Authorization") String authorizationHeader) {
@@ -112,6 +121,7 @@ public class UserManagementController implements UserManagementControllerAPI {
     return new ResponseEntity<>(service.follow(jwtToken, userId), HttpStatus.OK);
   }
 
+  @Override
   @PostMapping("{userId}/unfollow")
   public ResponseEntity<Void> unfollow(
       @PathVariable String userId, @RequestHeader("Authorization") String authorizationHeader) {
