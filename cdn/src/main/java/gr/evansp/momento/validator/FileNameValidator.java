@@ -31,7 +31,7 @@ public class FileNameValidator implements ConstraintValidator<ValidFileName, Str
     FileContentTypes.getValidMedia().stream()
         .map(t -> t.b)
         .flatMap(Set::stream)
-        .forEach((type) -> builder.append(type).append("|"));
+        .forEach((type) -> builder.append(type).append('|'));
 
     builder.deleteCharAt(builder.length() - 1);
     return builder.append(")$").toString();
@@ -41,7 +41,8 @@ public class FileNameValidator implements ConstraintValidator<ValidFileName, Str
   public boolean isValid(String name, ConstraintValidatorContext context) {
     boolean isValid = true;
 
-    if (name == null || name.isBlank()) {
+    // Blank names never match the pattern.
+    if (name == null) {
       isValid = buildConstraintViolationMessage(ValidationConstants.FAULTY_FILE_NAME, context);
     } else {
       Pattern pattern = Pattern.compile(REGEX);

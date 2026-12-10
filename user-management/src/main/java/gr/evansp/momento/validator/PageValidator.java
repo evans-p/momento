@@ -14,24 +14,21 @@ public class PageValidator implements ConstraintValidator<ValidPage, Integer> {
   @Override
   public boolean isValid(Integer page, ConstraintValidatorContext context) {
     if (page == null || page < 0) {
-      return buildConstraintViolationMessage(ValidationConstants.INVALID_PAGE, context);
+      addViolation(ValidationConstants.INVALID_PAGE, context);
+      return false;
     }
 
     return true;
   }
 
   /**
-   * Build validation message.
+   * Adds a validation message, replacing the default one.
    *
    * @param messageCode messageCode
    * @param context context
-   * @return false
    */
-  private boolean buildConstraintViolationMessage(
-      String messageCode, ConstraintValidatorContext context) {
+  private void addViolation(String messageCode, ConstraintValidatorContext context) {
     context.disableDefaultConstraintViolation();
     context.buildConstraintViolationWithTemplate(messageCode).addConstraintViolation();
-
-    return false;
   }
 }

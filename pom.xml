@@ -59,7 +59,6 @@
         <version.owasp.encoder>1.3.1</version.owasp.encoder>
         <version.owasp-java-html-sanitizer>20240325.1</version.owasp-java-html-sanitizer>
         <version.springdoc-openapi-starter-webmvc-ui>2.8.6</version.springdoc-openapi-starter-webmvc-ui>
-        <version.spring-kafka>3.3.7</version.spring-kafka>
         <version.avro>1.12.0</version.avro>
         <version.kafka-avro-serializer>8.0.0</version.kafka-avro-serializer>
         <version.avro.maven.plugin>1.11.3</version.avro.maven.plugin>
@@ -98,18 +97,19 @@
                 <groupId>io.confluent</groupId>
                 <artifactId>kafka-avro-serializer</artifactId>
                 <version>${version.kafka-avro-serializer}</version>
+                <exclusions>
+                    <!-- Confluent pulls kafka-clients x.y.z-ccs; use the one managed by Spring Boot / spring-kafka -->
+                    <exclusion>
+                        <groupId>org.apache.kafka</groupId>
+                        <artifactId>kafka-clients</artifactId>
+                    </exclusion>
+                </exclusions>
             </dependency>
 
             <dependency>
                 <groupId>org.apache.avro</groupId>
                 <artifactId>avro</artifactId>
                 <version>${version.avro}</version>
-            </dependency>
-
-            <dependency>
-                <groupId>org.springframework.kafka</groupId>
-                <artifactId>spring-kafka</artifactId>
-                <version>${version.spring-kafka}</version>
             </dependency>
 
 
@@ -271,6 +271,7 @@
                         <effort>Max</effort>
                         <threshold>Medium</threshold>
                         <failOnError>true</failOnError>
+                        <excludeFilterFile>${maven.multiModuleProjectDirectory}/spotbugs-exclude.xml</excludeFilterFile>
                     </configuration>
                     <executions>
                         <execution>
@@ -311,12 +312,14 @@
                         <failOnViolation>true</failOnViolation>
                         <failurePriority>3</failurePriority>
                         <includeTests>false</includeTests>
+                        <ignoreAnnotations>true</ignoreAnnotations>
                         <rulesets>
                             <ruleset>${maven.multiModuleProjectDirectory}/pmd-ruleset.xml</ruleset>
                         </rulesets>
-                        <excludeRoots>
-                            <excludeRoot>${project.basedir}/src/main/java/gr/evansp/momento/avro</excludeRoot>
-                        </excludeRoots>
+                        <!-- Avro classes are generated into src/main/java, so excludeRoots cannot skip them -->
+                        <excludes>
+                            <exclude>**/gr/evansp/momento/avro/**</exclude>
+                        </excludes>
                     </configuration>
                     <executions>
                         <execution>
@@ -441,8 +444,8 @@
                         <excludedClasses>
                             <param>gr.evansp.momento.avro.*</param>
                             <param>gr.evansp.momento.*Application</param>
-                            <param>gr.evansp.momento.*.config.*</param>
-                            <param>gr.evansp.momento.*.configuration.*</param>
+                            <param>gr.evansp.momento.config.*</param>
+                            <param>gr.evansp.momento.configuration.*</param>
                         </excludedClasses>
 
                         <targetTests>

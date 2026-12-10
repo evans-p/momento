@@ -106,5 +106,6 @@ class TestAssetService extends AbstractIntegrationTest {
 
     assertNotNull(result);
     assertArrayEquals(file.getBytes(), Files.readAllBytes(result.file().toPath()));
+    assertEquals("image/jpeg", result.contentType());
   }
 }
