@@ -4,8 +4,6 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import gr.evansp.momento.AbstractIntegrationTest;
 import gr.evansp.momento.dto.UpdateUserProfileDto;
 import gr.evansp.momento.model.UserFollow;
@@ -16,11 +14,13 @@ import java.util.List;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 /** Integration tests for {@link UserManagementController}. */
 @SpringBootTest
@@ -43,9 +43,8 @@ class TestUserManagementController extends AbstractIntegrationTest {
 
   @BeforeAll
   public static void setup() {
-    objectMapper = new ObjectMapper();
-    // Register JavaTimeModule to handle Java 8 date/time types
-    objectMapper.registerModule(new JavaTimeModule());
+    // Jackson 3 handles Java 8 date/time types out of the box.
+    objectMapper = JsonMapper.builder().build();
   }
 
   @Test

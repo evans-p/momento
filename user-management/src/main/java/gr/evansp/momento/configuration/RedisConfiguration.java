@@ -1,9 +1,5 @@
 package gr.evansp.momento.configuration;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.hibernate6.Hibernate6Module;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import java.time.Duration;
 import lombok.extern.slf4j.Slf4j;
 import org.jspecify.annotations.NonNull;
@@ -13,8 +9,11 @@ import org.springframework.cache.interceptor.CacheErrorHandler;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.data.redis.cache.RedisCacheConfiguration;
-import org.springframework.data.redis.serializer.GenericJackson2JsonRedisSerializer;
+import org.springframework.data.redis.serializer.GenericJacksonJsonRedisSerializer;
 import org.springframework.data.redis.serializer.RedisSerializationContext;
+import tools.jackson.databind.cfg.DateTimeFeature;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.datatype.hibernate7.Hibernate7Module;
 
 @Slf4j
 @Configuration
@@ -55,16 +54,18 @@ public class RedisConfiguration implements CachingConfigurer {
 
   @Bean
   public RedisCacheConfiguration cacheConfiguration() {
-    ObjectMapper objectMapper = new ObjectMapper();
-    objectMapper.registerModule(new JavaTimeModule());
-    objectMapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+    // Jackson 3 supports java.time out of the box (no JavaTimeModule needed).
+    Hibernate7Module hibernate7Module = new Hibernate7Module();
+    hibernate7Module.configure(Hibernate7Module.Feature.FORCE_LAZY_LOADING, false);
 
-    Hibernate6Module hibernate6Module = new Hibernate6Module();
-    hibernate6Module.configure(Hibernate6Module.Feature.FORCE_LAZY_LOADING, false);
-    objectMapper.registerModule(hibernate6Module);
+    JsonMapper objectMapper =
+        JsonMapper.builder()
+            .disable(DateTimeFeature.WRITE_DATES_AS_TIMESTAMPS)
+            .addModule(hibernate7Module)
+            .build();
 
-    GenericJackson2JsonRedisSerializer serializer =
-        new GenericJackson2JsonRedisSerializer(objectMapper);
+    GenericJacksonJsonRedisSerializer serializer =
+        new GenericJacksonJsonRedisSerializer(objectMapper);
 
     return RedisCacheConfiguration.defaultCacheConfig()
         .entryTtl(Duration.ofMinutes(60))
