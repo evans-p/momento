@@ -444,8 +444,8 @@
                         <excludedClasses>
                             <param>gr.evansp.momento.avro.*</param>
                             <param>gr.evansp.momento.*Application</param>
-                            <param>gr.evansp.momento.*.config.*</param>
-                            <param>gr.evansp.momento.*.configuration.*</param>
+                            <param>gr.evansp.momento.config.*</param>
+                            <param>gr.evansp.momento.configuration.*</param>
                         </excludedClasses>
 
                         <targetTests>

@@ -8,6 +8,7 @@ import com.auth0.jwt.interfaces.Claim;
 import com.auth0.jwt.interfaces.DecodedJWT;
 import gr.evansp.momento.beans.JwtTokenInfo;
 import gr.evansp.momento.exception.LogicException;
+import java.util.Objects;
 import java.util.Set;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -45,20 +46,20 @@ public class JwtServiceImpl implements JwtService {
 
   /**
    * Parse the {@link DecodedJWT} and fetches the desired claim, based on the claimName parameter.
-   * If claim is missing from token, returns null
+   * If claim is missing from token, returns null. A missing claim's {@link Claim#asString()} is
+   * null, so no separate {@link Claim#isMissing()} check is needed.
    *
    * @param decodedJWT {@link DecodedJWT}.
    * @param claimNames name of the {@link Claim} in token.
    * @return Claim value as string.
    */
   private String getClaimAsStringNoException(DecodedJWT decodedJWT, Set<String> claimNames) {
-    for (String claimName : claimNames) {
-      Claim claim = decodedJWT.getClaim(claimName);
-      if (!claim.isMissing()) {
-        return claim.asString();
-      }
-    }
-    return null;
+    return claimNames.stream()
+        .map(decodedJWT::getClaim)
+        .map(Claim::asString)
+        .filter(Objects::nonNull)
+        .findFirst()
+        .orElse(null);
   }
 
   /**

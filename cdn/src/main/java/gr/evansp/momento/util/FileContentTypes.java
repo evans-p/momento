@@ -40,7 +40,7 @@ public class FileContentTypes {
    * @return {@link MediaType} value, e.g. {@link MediaType#IMAGE_PNG_VALUE}.
    */
   public static String getContentType(String fileName) {
-    String extension = fileName.substring(fileName.lastIndexOf('.'));
+    String extension = fileName.substring(fileName.lastIndexOf('.') + 1);
 
     return VALID_MEDIA.stream()
         .filter(t -> t.b.contains(extension))

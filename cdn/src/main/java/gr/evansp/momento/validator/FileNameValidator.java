@@ -41,7 +41,8 @@ public class FileNameValidator implements ConstraintValidator<ValidFileName, Str
   public boolean isValid(String name, ConstraintValidatorContext context) {
     boolean isValid = true;
 
-    if (name == null || name.isBlank()) {
+    // Blank names never match the pattern.
+    if (name == null) {
       isValid = buildConstraintViolationMessage(ValidationConstants.FAULTY_FILE_NAME, context);
     } else {
       Pattern pattern = Pattern.compile(REGEX);

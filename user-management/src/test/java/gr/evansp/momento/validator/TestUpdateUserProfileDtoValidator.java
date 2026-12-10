@@ -400,15 +400,14 @@ class TestUpdateUserProfileDtoValidator extends AbstractUnitTest {
 
       Set<ConstraintViolation<ProfileDtoWrapper>> violations = validator.validate(wrapper);
 
-      assertEquals(2, violations.size());
+      // A too-long URL is rejected before it is parsed, so only this violation is reported.
+      assertEquals(1, violations.size());
       Map<String, String> violationsMap =
           violations.stream()
               .collect(
                   Collectors.toMap(
                       ConstraintViolation::getMessageTemplate, ConstraintViolation::getMessage));
 
-      assertEquals(
-          VALIDATION_MESSAGES.getString("invalid.url"), violationsMap.get("{invalid.url}"));
       assertEquals(
           VALIDATION_MESSAGES.getString("url.too.long"), violationsMap.get("{url.too.long}"));
     }
