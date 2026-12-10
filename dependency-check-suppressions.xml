@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<suppressions xmlns="https://jeremylong.github.io/DependencyCheck/dependency-suppression.1.3.xsd">
+
+    <!--
+        False positive. CVE-2025-7962 is an SMTP command injection in Eclipse Angus Mail
+        (Jakarta Mail). angus-activation is a different artifact (the Jakarta Activation
+        implementation, pulled in by jaxb-runtime through Hibernate); it is matched only because
+        the scanner maps it to the angus_mail CPE. The project does not use Angus Mail.
+    -->
+    <suppress>
+        <notes><![CDATA[
+        angus-activation is not Angus Mail: CVE-2025-7962 does not apply (CPE mismatch).
+        ]]></notes>
+        <packageUrl regex="true">^pkg:maven/org\.eclipse\.angus/angus\-activation@.*$</packageUrl>
+        <cve>CVE-2025-7962</cve>
+    </suppress>
+
+</suppressions>
