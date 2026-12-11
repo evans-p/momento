@@ -2,7 +2,6 @@ package gr.evansp.momento.configuration;
 
 import static gr.evansp.momento.constant.ExceptionConstants.SERVICE_UNAVAILABLE;
 
-import tools.jackson.databind.ObjectMapper;
 import feign.Response;
 import feign.codec.ErrorDecoder;
 import gr.evansp.momento.bean.ExceptionMessage;
@@ -12,6 +11,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.util.Map;
 import lombok.extern.slf4j.Slf4j;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Turns error responses of downstream services into exceptions.
@@ -29,7 +29,7 @@ public class RemoteServiceErrorDecoder implements ErrorDecoder {
   private final ObjectMapper objectMapper;
 
   public RemoteServiceErrorDecoder(ObjectMapper objectMapper) {
-    this.objectMapper = objectMapper;
+    this.objectMapper = objectMapper.rebuild().build();
   }
 
   @Override

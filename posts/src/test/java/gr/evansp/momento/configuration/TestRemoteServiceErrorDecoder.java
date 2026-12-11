@@ -4,7 +4,6 @@ import static gr.evansp.momento.constant.ExceptionConstants.SERVICE_UNAVAILABLE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
-import tools.jackson.databind.ObjectMapper;
 import feign.Request;
 import feign.Response;
 import gr.evansp.momento.exception.RemoteServiceException;
@@ -12,6 +11,7 @@ import gr.evansp.momento.exception.ServiceUnavailableException;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 /** Unit tests for {@link RemoteServiceErrorDecoder}. */
 class TestRemoteServiceErrorDecoder {
