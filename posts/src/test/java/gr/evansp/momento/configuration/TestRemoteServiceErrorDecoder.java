@@ -4,7 +4,7 @@ import static gr.evansp.momento.constant.ExceptionConstants.SERVICE_UNAVAILABLE;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import feign.Request;
 import feign.Response;
 import gr.evansp.momento.exception.RemoteServiceException;

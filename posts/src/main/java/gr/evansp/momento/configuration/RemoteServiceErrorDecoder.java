@@ -2,7 +2,7 @@ package gr.evansp.momento.configuration;
 
 import static gr.evansp.momento.constant.ExceptionConstants.SERVICE_UNAVAILABLE;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectMapper;
 import feign.Response;
 import feign.codec.ErrorDecoder;
 import gr.evansp.momento.bean.ExceptionMessage;
@@ -29,7 +29,7 @@ public class RemoteServiceErrorDecoder implements ErrorDecoder {
   private final ObjectMapper objectMapper;
 
   public RemoteServiceErrorDecoder(ObjectMapper objectMapper) {
-    this.objectMapper = objectMapper.copy();
+    this.objectMapper = objectMapper;
   }
 
   @Override
