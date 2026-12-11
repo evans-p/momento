@@ -75,7 +75,8 @@
         <version.pitest.maven.plugin>1.30.2</version.pitest.maven.plugin>
         <version.pitest-junit5-plugin>1.2.3</version.pitest-junit5-plugin>
         <version.jacoco.maven.plugin>0.8.15</version.jacoco.maven.plugin>
-        <version.spring-cloud-starter-openfeign>4.2.3</version.spring-cloud-starter-openfeign>
+        <!-- Spring Cloud release train built against Spring Boot 4.2 -->
+        <version.spring-cloud>2026.0.0</version.spring-cloud>
 
         <!-- springdoc 3.2.x is built against Jackson 3.2 (and jackson-annotations 2.22, shared with Jackson 2). -->
         <jackson-bom.version>3.2.4</jackson-bom.version>
@@ -184,8 +185,10 @@
 
             <dependency>
                 <groupId>org.springframework.cloud</groupId>
-                <artifactId>spring-cloud-starter-openfeign</artifactId>
-                <version>${version.spring-cloud-starter-openfeign}</version>
+                <artifactId>spring-cloud-dependencies</artifactId>
+                <version>${version.spring-cloud}</version>
+                <type>pom</type>
+                <scope>import</scope>
             </dependency>
 
         </dependencies>
