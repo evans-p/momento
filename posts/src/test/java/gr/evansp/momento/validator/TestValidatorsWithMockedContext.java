@@ -12,9 +12,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Unit tests calling the validators directly, with a mocked {@link ConstraintValidatorContext}.
- * The validators report the same template as their annotation's default message, so through a
- * {@link jakarta.validation.Validator} a missing custom violation cannot be told apart.
+ * Unit tests calling the validators directly, with a mocked {@link ConstraintValidatorContext}. The
+ * validators report the same template as their annotation's default message, so through a {@link
+ * jakarta.validation.Validator} a missing custom violation cannot be told apart.
  */
 class TestValidatorsWithMockedContext {
 
