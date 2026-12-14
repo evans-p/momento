@@ -123,6 +123,7 @@ class TestValidators extends AbstractUnitTest {
     assertValid("caption", "");
     assertValid("caption", "   ");
     assertValid("caption", "Sunset & friends, it's \"great\"!\nSecond line\twith tab");
+    assertValid("caption", "Windows\r\nline break");
     assertValid("caption", "Ηλιοβασίλεμα 🌅");
     assertValid("caption", "a".repeat(2048));
   }
@@ -132,11 +133,19 @@ class TestValidators extends AbstractUnitTest {
     assertViolation("caption", "a".repeat(2049), "caption.too.long");
     assertViolation("caption", "<script>alert(1)</script>", "caption.contains.invalid.characters");
     assertViolation("caption", "bell\u0007", "caption.contains.invalid.characters");
+    assertViolation("caption", "a < b", "caption.contains.invalid.characters");
+    assertViolation("caption", "a > b", "caption.contains.invalid.characters");
     assertEquals(
         Set.of(
             VALIDATION_MESSAGES.getString("caption.too.long"),
             VALIDATION_MESSAGES.getString("caption.contains.invalid.characters")),
         violations("caption", "<".repeat(2049)));
+  }
+
+  @Test
+  void testCaption_emptyCode() {
+    // Captions are optional, so the validator never reports this code itself.
+    assertEquals("{invalid.caption}", new CaptionValidator().emptyCode());
   }
 
   @Test

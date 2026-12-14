@@ -34,14 +34,20 @@ abstract class AbstractTextValidator<A extends Annotation>
   @Override
   public boolean isValid(String value, ConstraintValidatorContext context) {
     if (value == null || value.isBlank()) {
-      return optional() || ValidatorUtils.violation(emptyCode(), context);
+      if (optional()) {
+        return true;
+      }
+      ValidatorUtils.addViolation(emptyCode(), context);
+      return false;
     }
     boolean isValid = true;
     if (value.length() > maxLength()) {
-      isValid = ValidatorUtils.violation(tooLongCode(), context);
+      ValidatorUtils.addViolation(tooLongCode(), context);
+      isValid = false;
     }
     if (containsInvalidCharacters(value)) {
-      isValid = ValidatorUtils.violation(invalidCharactersCode(), context);
+      ValidatorUtils.addViolation(invalidCharactersCode(), context);
+      isValid = false;
     }
     return isValid;
   }

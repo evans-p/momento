@@ -27,7 +27,8 @@ abstract class AbstractUuidValidator<A extends Annotation>
   @Override
   public boolean isValid(String value, ConstraintValidatorContext context) {
     if (value == null || !UUID_PATTERN.matcher(value).matches()) {
-      return ValidatorUtils.violation(messageCode(), context);
+      ValidatorUtils.addViolation(messageCode(), context);
+      return false;
     }
     return true;
   }

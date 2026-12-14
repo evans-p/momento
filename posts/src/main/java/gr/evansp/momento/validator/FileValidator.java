@@ -15,7 +15,8 @@ public class FileValidator implements ConstraintValidator<ValidFile, MultipartFi
   @Override
   public boolean isValid(MultipartFile file, ConstraintValidatorContext context) {
     if (file == null || file.isEmpty()) {
-      return ValidatorUtils.violation(ValidationConstants.EMPTY_FILE, context);
+      ValidatorUtils.addViolation(ValidationConstants.EMPTY_FILE, context);
+      return false;
     }
     return true;
   }

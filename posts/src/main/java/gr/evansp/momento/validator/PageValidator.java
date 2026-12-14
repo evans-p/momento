@@ -11,7 +11,8 @@ public class PageValidator implements ConstraintValidator<ValidPage, Integer> {
   @Override
   public boolean isValid(Integer page, ConstraintValidatorContext context) {
     if (page == null || page < 0) {
-      return ValidatorUtils.violation(ValidationConstants.INVALID_PAGE, context);
+      ValidatorUtils.addViolation(ValidationConstants.INVALID_PAGE, context);
+      return false;
     }
     return true;
   }

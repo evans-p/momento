@@ -11,7 +11,8 @@ public class PagingValidator implements ConstraintValidator<ValidPaging, Integer
   @Override
   public boolean isValid(Integer size, ConstraintValidatorContext context) {
     if (size == null || size <= 0 || size > ValidationConstants.MAX_PAGE_SIZE) {
-      return ValidatorUtils.violation(ValidationConstants.INVALID_PAGING, context);
+      ValidatorUtils.addViolation(ValidationConstants.INVALID_PAGING, context);
+      return false;
     }
     return true;
   }

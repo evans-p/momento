@@ -14,11 +14,9 @@ final class ValidatorUtils {
    *
    * @param messageCode message template, e.g. {@code {invalid.post.id}}
    * @param context context
-   * @return always {@code false}, so callers can {@code return violation(...)}
    */
-  static boolean violation(String messageCode, ConstraintValidatorContext context) {
+  static void addViolation(String messageCode, ConstraintValidatorContext context) {
     context.disableDefaultConstraintViolation();
     context.buildConstraintViolationWithTemplate(messageCode).addConstraintViolation();
-    return false;
   }
 }
