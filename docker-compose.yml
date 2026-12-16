@@ -25,7 +25,8 @@ services:
     volumes:
       - C:/var/cdn/storage:/var/cdn/storage
     depends_on:
-      - db
+      db:
+        condition: service_healthy
     healthcheck: *actuator-healthcheck
 
   notifications:
@@ -56,10 +57,14 @@ services:
     ports:
       - "8082:8080"
     depends_on:
-      - db
-      - kafka
-      - schema-registry
-      - redis
+      db:
+        condition: service_healthy
+      kafka:
+        condition: service_started
+      schema-registry:
+        condition: service_started
+      redis:
+        condition: service_started
     healthcheck: *actuator-healthcheck
 
   posts:
@@ -79,7 +84,7 @@ services:
       - "8084:8080"
     depends_on:
       db:
-        condition: service_started
+        condition: service_healthy
       cdn:
         condition: service_healthy
       user-management:
@@ -98,8 +103,12 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     ports:
       - "5432:5432"
-    volumes:
-      - ./db/ddl.sql:/docker-entrypoint-initdb.d/db_init.sql
+    # No init script: each service creates and migrates its own schema with Flyway on startup.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
 
   kafka:

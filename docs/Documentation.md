@@ -1,6 +1,6 @@
 # Momento — Project Documentation
 
-> Momento is a social-media-style application (image posts, follows, likes, comments, notifications) built as a set of Java 21 / Spring Boot 3.4 microservices.
+> Momento is a social-media-style application (image posts, follows, likes, comments, notifications) built as a set of Java 21 / Spring Boot 4.2 microservices.
 
 This document describes the project **as it currently exists in the code**, and where useful, compares it with the target architecture described in [`../README.md`](../README.md) and [`diagrams`](diagrams/overview.drawio).
 
@@ -36,7 +36,7 @@ This document describes the project **as it currently exists in the code**, and 
 |-----------------|------------------------------------------------|
 | Group / Artifact| `gr.evansp:momento` (`0.0.1-SNAPSHOT`)         |
 | Language        | Java 21                                        |
-| Framework       | Spring Boot 3.4.4                              |
+| Framework       | Spring Boot 4.2.0 (Spring Framework 7.1), Spring Cloud 2026.0.0 |
 | Build           | Maven multi-module (packaging `pom`)           |
 | License         | MIT                                            |
 | Base package    | `gr.evansp.momento` (shared by every module)   |
@@ -57,9 +57,10 @@ momento/
 ├── pom.xml                  # Parent POM: dependency/plugin management, quality gates
 ├── docker-compose.yml       # Local stack: services + Postgres, Kafka, Schema Registry, Redis, SonarQube
 ├── .env                     # Postgres credentials consumed by docker-compose
-├── db/ddl.sql               # Postgres init script (CDN + USER_MANAGEMENT schemas)
 ├── pmd-ruleset.xml          # PMD rules (bestpractices, errorprone, multithreading, performance, security)
-├── diagrams/overview.drawio # Target endpoint/service diagram
+├── spotbugs-exclude.xml     # SpotBugs filter shared by all modules (generated Avro, JPA entities)
+├── dependency-check-suppressions.xml  # OWASP Dependency-Check suppressions
+├── docs/                    # This document, Architecture.md, diagrams/overview.drawio
 ├── assets/logo.png
 ├── .github/workflows/main.yml  # CI pipeline
 │
@@ -85,6 +86,11 @@ gr.evansp.momento
 ├── model/                  # JPA entities
 ├── repository/             # Spring Data JPA repositories
 └── service/                # Business logic (interface + Impl)
+
+src/main/resources/
+├── application.properties
+├── db/migration/           # Flyway migrations (cdn, user-management, posts)
+└── messages_*.properties, ValidationMessages_*.properties
 ```
 
 ArchUnit tests enforce the layering (`Controller → Service → Repository`). See [Testing](#12-testing).
@@ -130,7 +136,7 @@ graph LR
     POSTS -- "Feign: upload image" --> CDN
 ```
 
-All services share one PostgreSQL instance. Each service has its own **schema**: `CDN`, `USER_MANAGEMENT` and `POST_MANAGEMENT`.
+All services share one PostgreSQL database and one set of credentials. Each service has its own **schema** (`cdn`, `user_management` and `post_management`), which it creates and migrates itself with Flyway on startup. See [Database Schema](#6-database-schema).
 
 ### 3.2 Target topology (from the diagram and README)
 
@@ -150,17 +156,18 @@ graph TD
 
 | Concern              | Technology                                                                    |
 |----------------------|-------------------------------------------------------------------------------|
-| Runtime              | Java 21, Spring Boot 3.4.4 (Web MVC, Data JPA, Validation)                    |
-| Persistence          | PostgreSQL 14, Hibernate 6, HikariCP                                          |
-| Messaging            | Apache Kafka (Confluent 7.5, KRaft mode), Spring Kafka 3.3                    |
-| Serialization        | Apache Avro 1.12 + Confluent Schema Registry / `kafka-avro-serializer` 8.0    |
+| Runtime              | Java 21, Spring Boot 4.2.0 / Spring Framework 7.1 (Web MVC, Data JPA, Validation, Actuator) |
+| Persistence          | PostgreSQL 14, Hibernate 7.4, HikariCP                                        |
+| Schema migrations    | Flyway 12.11 (`spring-boot-starter-flyway` + `flyway-database-postgresql`)    |
+| Messaging            | Apache Kafka (Confluent 7.5 broker, KRaft mode), Spring Kafka 4.2             |
+| Serialization        | Apache Avro 1.12 + Confluent Schema Registry / `kafka-avro-serializer` 8.0; Jackson 3.2 for JSON |
 | Caching              | Redis 7.4 via Spring Cache + Lettuce                                          |
 | Auth (token parsing) | Auth0 `java-jwt` 4.1                                                          |
 | Input sanitization   | OWASP Java Encoder, OWASP Java HTML Sanitizer                                 |
-| API docs             | springdoc-openapi 2.8 (Swagger UI)                                            |
+| API docs             | springdoc-openapi 3.2 (`-webmvc-api` starter: OpenAPI JSON only, no Swagger UI) |
 | Boilerplate          | Lombok                                                                        |
-| Inter-service HTTP | Spring Cloud OpenFeign 4.2 (`posts` → `cdn`, `user-management`)          |
-| Testing              | JUnit 5, Spring Boot Test, Testcontainers (Postgres, Kafka, Redis), ArchUnit, PIT, JaCoCo |
+| Inter-service HTTP   | Spring Cloud OpenFeign 5.1 (`posts` → `cdn`, `user-management`)               |
+| Testing              | JUnit 5, Spring Boot Test, Testcontainers 2.0 (Postgres, Kafka, Redis), ArchUnit, PIT, JaCoCo |
 | Quality              | Spotless (google-java-format), PMD/CPD, SpotBugs, OWASP Dependency-Check, Maven Enforcer, SonarQube (local) |
 | Containers           | Docker (multi-stage builds), docker-compose                                   |
 
@@ -174,6 +181,7 @@ Stores image files on the local filesystem and their metadata in Postgres.
 
 - **Entry point:** `MomentoCDN`
 - **Base path:** `/cdn/v1/assets/`
+- **Schema:** `CDN`
 - **Storage directory:** `cdn.storage.location=/var/cdn/storage`
 - **Upload limit:** 5 MB (`spring.servlet.multipart.max-file-size` / `max-request-size`)
 - **Supported media:** `image/png` (`.png`), `image/jpeg` (`.jpg`, `.jpeg`). Upper-case extensions are also accepted.
@@ -204,9 +212,9 @@ Stores image files on the local filesystem and their metadata in Postgres.
    - The declared content type is PNG or JPEG → `invalid.content.type`.
    - The extension matches the content type → `type.mismatch`.
    - `ImageIO` can decode the bytes, **and** the magic bytes (`FF D8 FF` for JPEG, `89 50 4E 47` for PNG) match the declared type → `invalid.file.content`.
-2. The service computes an **MD5** hash of the content. If an asset with that hash already exists, it returns the existing asset's metadata (**deduplication**).
+2. The service computes an **MD5** hash of the content. If an asset with that hash already exists, it returns the existing asset's metadata (**deduplication**). `CONTENT_HASH` has a unique constraint, so there is at most one asset per hash.
 3. Otherwise it writes the file as `<random-UUID>-<first 8 hash chars>.<ext>` into the storage directory.
-4. `AssetMetadataServiceImpl.storeAssetMetadata` saves the `Asset` row in a **new transaction** (`REQUIRES_NEW`, `SERIALIZABLE`). If the save fails, it deletes the file it just wrote and throws `InternalServiceException(file.process.failed)`.
+4. `AssetMetadataServiceImpl.storeAssetMetadata` saves the `Asset` row in a **new transaction** (`REQUIRES_NEW`, `SERIALIZABLE`). If the save fails, it deletes the file it just wrote and throws `InternalServiceException(file.process.failed)`. This includes the rare case where two identical files are uploaded at the same moment: the second insert hits the unique constraint and gets a `500`, and retrying it returns the first upload's asset.
 
 #### Download flow (`getFileByName`)
 
@@ -222,6 +230,7 @@ Manages user profiles and the follow graph.
 
 - **Entry point:** `MomentoUserManagement` (`@EnableCaching`)
 - **Base path:** `/users/v1/`
+- **Schema:** `USER_MANAGEMENT`
 - **Authentication model:** The client signs in with an external identity provider (Google, Facebook, LinkedIn, and Keycloak tokens are used in the tests). It then sends the provider's ID token as `Authorization: Bearer <jwt>`. `JwtServiceImpl` **decodes** the token and reads these claims:
 
 | Profile field              | JWT claim(s) tried                         | Required |
@@ -377,7 +386,48 @@ Captions and comments are stored as written, so apostrophes, `&` and emoji are a
 
 ## 6. Database Schema
 
-`../db/ddl.sql` is mounted into the Postgres container as an init script. It runs only the first time the data directory is created. Every timestamp is `TIMESTAMP(6) WITH TIME ZONE`, and every id is a `UUID` generated by Hibernate (`GenerationType.UUID`).
+All services use **one PostgreSQL database** with one set of credentials. Each service owns one **schema** and is the only one that creates or changes it. Every timestamp is `TIMESTAMP(6) WITH TIME ZONE`, and every id is a `UUID` generated by Hibernate (`GenerationType.UUID`).
+
+### 6.1 Migrations (Flyway)
+
+Each service manages its schema with [Flyway](https://documentation.red-gate.com/flyway). Spring Boot runs the migrations on startup, before the JPA `EntityManagerFactory` is created, so a service never starts against an out-of-date schema. There is no shared init script and no hand-copied DDL any more.
+
+| Service | Schema | Migrations | History table |
+|---------|--------|------------|---------------|
+| cdn | `cdn` | `cdn/src/main/resources/db/migration` | `cdn.flyway_schema_history` |
+| user-management | `user_management` | `user-management/src/main/resources/db/migration` | `user_management.flyway_schema_history` |
+| posts | `post_management` | `posts/src/main/resources/db/migration` | `post_management.flyway_schema_history` |
+| notifications | – (no database) | – | – |
+
+Every service has its own history table inside its own schema, so services migrate and deploy independently even though they share the database.
+
+| Setting (in each `application.properties`) | Why |
+|---|---|
+| `spring.flyway.schemas=<schema>` | Flyway creates the schema if it's missing and keeps its history table there. The name is **lower case** on purpose: Flyway quotes schema names, while Postgres folds the unquoted names used in the SQL and the JPA mappings (`@Table(schema = "CDN")`) to lower case. |
+| `spring.jpa.hibernate.ddl-auto=validate` | Hibernate checks on startup that every entity matches the migrated schema (tables, columns and types, but not constraints or indexes), so a missing migration fails fast instead of at the first query. |
+
+Baselining is deliberately **off**. Flyway refuses to start on a schema that already has tables but no history table, rather than guessing which version it is at. A database created by the old `db/ddl.sql` init script is therefore not adopted: recreate it with `docker compose down -v`.
+
+**Current migrations:**
+
+| Service | Migration | Content |
+|---------|-----------|---------|
+| cdn | `V1__initial_schema.sql` | `ASSET` table, as the old `db/ddl.sql` created it |
+| cdn | `V2__unique_content_hash.sql` | Unique constraint on `CONTENT_HASH` (replacing the plain index). Existing duplicates aren't deleted, because posts reference assets by file name and a deleted row would break that post's image. The oldest row per hash keeps the real hash; later duplicates get `<hash>-duplicate-<id>`, still download by name, and are no longer used for deduplication. |
+| user-management | `V1__initial_schema.sql` | `USER_PROFILE`, `USER_FOLLOW`, as the old `db/ddl.sql` created them |
+| posts | `V1__initial_schema.sql` | `POST`, `POST_LIKE`, `COMMENT`, `COMMENT_LIKE`, as the old `db/ddl.sql` created them |
+
+**Adding a change:**
+1. Add `V<next>__<description>.sql` to the service's `db/migration` folder. Use schema-qualified names (`CDN.ASSET`).
+2. Never edit a migration that has been applied anywhere. Flyway checksums applied migrations and refuses to start if one changes.
+3. Update the JPA entity in the same change; `validate` catches a mismatch.
+4. Run the integration tests: Testcontainers starts an empty Postgres and the service applies all migrations to it, so the tests exercise the real migration path.
+
+**Running migrations manually:** see [`Manual-Migrations.md`](Manual-Migrations.md) for the Maven command, and a proposal to make manual migration the only path.
+
+**Resetting a local database:** `docker compose down -v` removes the Postgres volume. On the next `up` each service recreates its schema.
+
+### 6.2 Tables
 
 ```mermaid
 erDiagram
@@ -385,7 +435,7 @@ erDiagram
         UUID ID PK
         VARCHAR FILE_NAME "indexed"
         VARCHAR CONTENT_TYPE
-        VARCHAR CONTENT_HASH "indexed (MD5)"
+        VARCHAR CONTENT_HASH UK "MD5"
         BIGINT FILE_SIZE
         TIMESTAMPTZ UPLOAD_TIME
     }
@@ -414,8 +464,8 @@ erDiagram
     USER_PROFILE ||--o{ USER_FOLLOW : "is followed (FOLLOWED_ID)"
 ```
 
+- `CDN.ASSET` has a unique constraint on `CONTENT_HASH` (`CONTENT_HASH_UNIQUE`) and a plain index on `FILE_NAME`.
 - `USER_FOLLOW` has a unique constraint on (`FOLLOWS_ID`, `FOLLOWED_ID`) and indexes on both columns.
-- Each module keeps a copy of its DDL under `src/test/resources/sql/ddl.sql` for Testcontainers.
 - `POST_MANAGEMENT`:
   - `POST` (owner index on `OWNER_ID, CREATED_AT DESC`), `POST_LIKE`, `COMMENT` (index on `POST_ID, CREATED_AT`) and `COMMENT_LIKE`.
   - Likes and comments use foreign keys with `ON DELETE CASCADE`.
@@ -460,7 +510,7 @@ Redis caching is used only in user-management.
 | `userCache` | `register` (`@Cacheable`), `getUser` (`@Cacheable`), `updateProfile` (`@CachePut`) | user id |
 
 - **TTL:** 60 minutes. Null values are not cached.
-- **Serialization:** values are stored as JSON via `GenericJackson2JsonRedisSerializer`, with JavaTime and Hibernate6 modules registered and lazy loading not forced.
+- **Serialization:** values are stored as JSON via `GenericJacksonJsonRedisSerializer` (Jackson 3, which handles `java.time` natively), with the `Hibernate7Module` registered and lazy loading not forced.
 - **Failure handling:** a custom `CacheErrorHandler` logs Redis errors and does not rethrow them, so a Redis outage degrades the service instead of failing requests.
 - **Connection:** Lettuce pool (8 connections), 2 s connect and command timeouts.
 
@@ -506,8 +556,8 @@ The posts handler returns **404** for `NoResourceFoundException`. cdn and user-m
 
 | Variable            | Purpose                                      |
 |---------------------|----------------------------------------------|
-| `POSTGRES_DB`       | Database name                                |
-| `POSTGRES_USER`     | DB user (also mapped to `SPRING_DATASOURCE_USERNAME`) |
+| `POSTGRES_DB`       | Database name (one database shared by every service) |
+| `POSTGRES_USER`     | DB user (also mapped to `SPRING_DATASOURCE_USERNAME`). The same superuser for every service, which also runs the Flyway migrations |
 | `POSTGRES_PASSWORD` | DB password (`SPRING_DATASOURCE_PASSWORD`)   |
 | `POSTGRES_URL`      | JDBC URL (`SPRING_DATASOURCE_URL`)           |
 
@@ -515,6 +565,8 @@ The posts handler returns **404** for `NoResourceFoundException`. cdn and user-m
 
 | Service          | Property                                         | Default                       |
 |------------------|--------------------------------------------------|-------------------------------|
+| cdn, user-management, posts | `spring.flyway.schemas`               | `cdn` / `user_management` / `post_management` |
+| cdn, user-management, posts | `spring.jpa.hibernate.ddl-auto`       | `validate`                    |
 | cdn              | `cdn.storage.location`                           | `/var/cdn/storage`            |
 | cdn              | `spring.servlet.multipart.max-file-size`         | `5MB`                         |
 | user-management  | `spring.kafka.bootstrap-servers`                 | `${KAFKA_BOOTSTRAP_SERVERS:kafka:19092}` |
@@ -542,7 +594,7 @@ The posts handler returns **404** for `NoResourceFoundException`. cdn and user-m
 | kafka            | 9092 (external), 9093 (controller) |
 | sonarqube        | 9000      |
 
-Swagger UI comes from springdoc and is served at `/swagger-ui.html` on cdn and user-management (for example `http://localhost:8080/swagger-ui.html` for the CDN).
+The OpenAPI description comes from springdoc and is served as JSON at `/v3/api-docs` on cdn, user-management and posts (for example `http://localhost:8080/v3/api-docs` for the CDN). The services use the `springdoc-openapi-starter-webmvc-api` starter, so there is no Swagger UI.
 
 ### Management endpoints (Spring Boot Actuator)
 
@@ -572,7 +624,7 @@ From inside the compose network: `docker exec posts wget -qO- http://localhost:8
 
 ### Prerequisites
 
-- JDK 21+ and Maven 3.9+. The Maven Enforcer plugin requires both.
+- JDK 21+ and Maven 3.9+. The Maven Enforcer plugin requires both when it is enabled.
 - Docker and Docker Compose. They are also needed to run the integration tests (Testcontainers).
 
 ### Build
@@ -602,6 +654,8 @@ docker compose up --build
 
 - Each service image is a multi-stage build: `maven:3.9-eclipse-temurin-21` builds the jar, and `eclipse-temurin:21-jre-alpine` runs it. The build context is the repo root, because every module's POM is needed to resolve the reactor.
 - The CDN mounts the host directory `C:/var/cdn/storage` at `/var/cdn/storage`. Change it to a suitable path on non-Windows hosts.
+- Postgres starts empty: there is no init script. `db` has a `pg_isready` healthcheck, and cdn, user-management and posts wait for it (`condition: service_healthy`) because each one runs its Flyway migrations on startup.
+- To start from a clean database, run `docker compose down -v`. You **must** do this once if your local Postgres volume was created by the old `db/ddl.sql` init script. Otherwise the services stop on startup with Flyway's "non-empty schema without schema history table" error.
 
 ### Run a service locally (outside Docker)
 
@@ -613,23 +667,25 @@ SPRING_DATA_REDIS_HOST=localhost SPRING_DATASOURCE_URL=jdbc:postgresql://localho
 mvn -pl user-management spring-boot:run
 ```
 
-or add those hostnames to your hosts file. For the CDN, create the storage directory first (`/var/cdn/storage`), as the CI pipeline does.
+or add those hostnames to your hosts file. For the CDN, create the storage directory first (`/var/cdn/storage`), as the CI pipeline does. A service started this way also applies its own migrations to the database it points at.
 
 ---
 
 ## 12. Testing
 
-| Module          | Test classes                                                                                          | `@Test` count |
+| Module          | Test classes                                                                                          | Tests run (incl. parameterized and ArchUnit) |
 |-----------------|-------------------------------------------------------------------------------------------------------|---------------|
-| cdn             | `TestCDNController`, `TestAssetService`, `TestAssetRepository`, `TestFileValidator`, `TestFileNameValidator`, `ArchitectureTest` | ~37 |
-| user-management | `TestUserManagementController`, `TestUserManagementService`, `TestJwtService`, `TestUserProfileRepository`, validator tests, `ArchitectureTest` | ~105 |
-| notifications   | `ArchitectureTest`                                                                                    | ArchUnit rules only |
-| posts           | `TestPostController`, `TestPostManagementService` (Testcontainers Postgres; the Feign clients are `@MockitoBean`s), `TestValidators`, `TestRemoteServiceErrorDecoder`, `ArchitectureTest` | ~55 + ArchUnit rules |
+| cdn             | `TestCDNController`, `TestAssetService`, `TestAssetMetadataService`, `TestAssetRepository`, `TestAsset`, `TestFileValidator`, `TestFileNameValidator`, `TestFileContentTypes`, `TestExceptions`, `TestGlobalExceptionHandler`, `TestActuatorEndpoints`, `ArchitectureTest` | 144 |
+| user-management | `TestUserManagementController(Unit)`, `TestUserManagementService(Unit)`, `TestJwtService`, `TestJwtServiceClaims`, `TestFollowProducerService`, `TestUserProfileRepository`, `TestModels`, exception and validator tests, `TestActuatorEndpoints`, `ArchitectureTest` | 198 |
+| notifications   | `TestFollowConsumerService`, `ArchitectureTest`                                                       | 48 |
+| posts           | `TestPostController`, `TestPostManagementService` (Testcontainers Postgres; the Feign clients are `@MockitoBean`s), `TestModels`, `TestValidators`, `TestValidatorsWithMockedContext`, `TestRemoteServiceErrorDecoder`, `TestGlobalExceptionHandler`, `TestActuatorEndpoints`, `ArchitectureTest` | 136 |
 
 - **Integration tests** extend `AbstractIntegrationTest`, which starts Testcontainers once per JVM:
-  - **cdn:** Postgres 14.
+  - **cdn, posts:** Postgres 14.
   - **user-management:** Postgres 14, Kafka (KRaft), Schema Registry and Redis on a shared network.
+  - The Postgres container starts **empty**. The service's own Flyway migrations create the schema when the Spring context starts, and Hibernate validates the entities against it. There is no test-only DDL to keep in sync.
   - Properties are wired in with `@DynamicPropertySource`. Tables are cleaned before and after each test.
+- **Actuator tests** (`TestActuatorEndpoints`) check the liveness, readiness and info endpoints on the management port.
 - **Test data:** sample PNG/JPEG images (cdn) and sample JWTs from Google, Facebook, LinkedIn and Keycloak (user-management, `src/test/resources/util/`).
 - **ArchUnit** (`ArchitectureTest`) enforces:
   - Strict layering: Controller → Service → Repository.
@@ -695,9 +751,12 @@ Open TODOs listed in the README:
 - Run an FMEA. Rethink date handling.
 - Restructure the project. Clean up the POMs.
 - Enhance `UserFollowAvro`. Design notifications (WebSockets).
-- Add Gatling stress tests, Spring Boot Actuator, Spring Modulith and Flyway.
+- Add Gatling stress tests and Spring Modulith.
 - Add a batch job that deletes CDN files not referenced by any post.
 - Add chat and post tags.
+- Add profiles for local, Docker and production environments.
+
+Done since the README list was started: Spring Boot Actuator health probes, and Flyway migrations per service (single shared database for now).
 
 > Note: the README mentions **Protocol Buffers** for serialization, but the implementation uses **Avro** with Confluent Schema Registry.
 
@@ -715,21 +774,23 @@ I found these while reviewing the code. They are recorded here as reference for 
 
 ### Correctness
 
-4. **CDN serves JPEGs as `image/png`.** `FileContentTypes.getContentType` takes `substring(lastIndexOf("."))`, which keeps the leading dot (`.jpg`). The supported-extension sets contain `jpg` without the dot, so nothing matches and the method always falls back to `IMAGE_PNG`.
-5. **Stale user cache after follow/unfollow.** `follow` and `unfollow` change `followsCount` and `followedCount` but do not evict or update `userCache`. `GET /users/v1/{userId}` can return outdated counts for up to 60 minutes.
-6. **Content-hash uniqueness differs between entity and DDL.** The `Asset.contentHash` mapping says `unique = true`, but `../db/ddl.sql` only creates a plain index. Two concurrent uploads of the same file can therefore create two rows.
-7. **`unfollow` on yourself returns `cannot.follow.self`.** It works, but the message is about following, not unfollowing.
-8. **`NoResourceFoundException` returns 400** in cdn and user-management, not 404. Posts returns 404.
-9. **Posts by an unknown user return an empty list**, not 404. `GET /posts/v1/user/{userId}` doesn't call user-management, so reading posts keeps working while user-management is down.
-10. **Images can be orphaned in the CDN.** If the CDN upload succeeds but the post insert fails, the image stays in the CDN. The README's planned clean-up batch job would cover this.
+4. **Stale user cache after follow/unfollow.** `follow` and `unfollow` change `followsCount` and `followedCount` but do not evict or update `userCache`. `GET /users/v1/{userId}` can return outdated counts for up to 60 minutes.
+5. **Concurrent identical uploads: the second one gets a 500.** With the `CONTENT_HASH` unique constraint, if two uploads of the same file race past the deduplication lookup, the second insert fails. Its file is cleaned up and it gets `500 file.process.failed`. A retry returns the existing asset. It could instead catch the constraint violation and return the winning asset directly.
+6. **`unfollow` on yourself returns `cannot.follow.self`.** It works, but the message is about following, not unfollowing.
+7. **`NoResourceFoundException` returns 400** in cdn and user-management, not 404. Posts returns 404.
+8. **Posts by an unknown user return an empty list**, not 404. `GET /posts/v1/user/{userId}` doesn't call user-management, so reading posts keeps working while user-management is down.
+9. **Images can be orphaned in the CDN.** If the CDN upload succeeds but the post insert fails, the image stays in the CDN. The README's planned clean-up batch job would cover this.
 
 ### Completeness
 
-11. Posts can't be deleted or edited yet. The README mentions it, but the diagram doesn't. Like and comment events aren't published to Kafka yet either (README plan).
-12. `notifications` only logs and acknowledges events. Unfollow events are not published at all.
-13. The CDN volume in `../docker-compose.yml` uses a Windows host path (`C:/var/cdn/storage`).
-14. The services use a single shared Postgres instance with separate schemas, while the diagram shows a database per service.
+10. Posts can't be deleted or edited yet. The README mentions it, but the diagram doesn't. Like and comment events aren't published to Kafka yet either (README plan).
+11. `notifications` only logs and acknowledges events. Unfollow events are not published at all.
+12. The CDN volume in `../docker-compose.yml` uses a Windows host path (`C:/var/cdn/storage`).
+13. The services share one Postgres database and one superuser, while the diagram shows a database per service. Each service owns and migrates its own schema, but nothing stops it from touching another's. Per-service roles are the next step (see `Architecture.md` §5.1).
 
-### Build
+### Resolved since the previous review
 
-15. **The CI SpotBugs job already fails on `user-management`** (13 `EI_EXPOSE_REP`/`EI_EXPOSE_REP2` findings, mostly JPA entities). `posts` has a `../spotbugs-exclude.xml` that excludes those two patterns for its `model` package only. The same filter could be applied to the other modules.
+- **CDN served JPEGs as `image/png`.** `FileContentTypes.getContentType` now strips the dot from the extension, so the content type matches.
+- **Shared init script and copied test DDL.** `db/ddl.sql` and the `src/test/resources/sql/ddl.sql` copies have been replaced by per-service Flyway migrations, which the tests run too.
+- **Content-hash uniqueness differed between entity and schema.** The cdn `V2__unique_content_hash.sql` migration adds the unique constraint the `Asset` entity declares.
+- **SpotBugs failed on `user-management`.** The root `spotbugs-exclude.xml` now excludes generated Avro code and the JPA-entity `EI_EXPOSE_REP` patterns in every module, and SpotBugs passes everywhere. The redundant `posts/spotbugs-exclude.xml` has been removed, so every module uses the root filter.
