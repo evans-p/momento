@@ -1,8 +1,6 @@
--- USER_MANAGEMENT
-CREATE SCHEMA USER_MANAGEMENT;
-
-DROP TABLE IF EXISTS USER_MANAGEMENT.USER_PROFILE;
-DROP TABLE IF EXISTS USER_MANAGEMENT.USER_FOLLOW;
+-- Initial USER_MANAGEMENT schema: the state previously created by db/ddl.sql.
+-- The USER_MANAGEMENT schema itself is created by Flyway (spring.flyway.schemas), which also keeps
+-- its history table (flyway_schema_history) in it.
 
 CREATE TABLE USER_MANAGEMENT.USER_PROFILE (
     ID UUID NOT NULL,
