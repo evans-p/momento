@@ -27,6 +27,7 @@ Momento is a social media like app, built in java.
 - Add Chatting functionality
 - Add tag functionality on Posts
 - Add profiles for local, Docker and prod environments
+- Exclude transient dependencies that are not used.
 
 ## Useful Resources
 - https://medium.com/ing-tech-romania/implementing-a-basic-kafka-producer-and-consumer-using-spring-boot-spring-kafka-and-avro-schema-2b6d06e6c4cf

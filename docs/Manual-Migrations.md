@@ -1,6 +1,6 @@
 # Momento — Proposal: Run Flyway Migrations Manually Only
 
-> **Status: proposal, not implemented.** Today every database-backed service (cdn, user-management, posts) applies its own Flyway migrations on startup (see [`Documentation.md`](Documentation.md) §6.1). This document describes what would change so that migrations are applied **only** by an explicit, manual step, and the options for doing it.
+> **Status: proposal, not implemented.** Today every database-backed service (cdn, user-management, posts) applies its own Flyway migrations on startup (see [`Documentation.md`](Documentation.md) §6.2). This document describes what would change so that migrations are applied **only** by an explicit, manual step, and the options for doing it.
 >
 > Related: [`Architecture.md`](Architecture.md) §5.1 (per-service database roles) and §5.3 (schema evolution).
 
@@ -41,8 +41,8 @@ Running migrations as a separate, explicit step makes the schema change visible 
 | Schemas / history tables | `cdn`, `user_management`, `post_management`, each with its own `flyway_schema_history` |
 | Startup check | Flyway validates checksums of applied migrations. Hibernate `ddl-auto=validate` checks tables, columns and types |
 | Tests | Testcontainers starts an empty Postgres, and the service migrates it on startup |
-| docker-compose | Postgres starts empty, and the services create their schemas on first startup |
-| Credentials | One superuser for every service, used both to migrate and to serve |
+| docker-compose | On first start, `db/init` creates an empty database and owner role per service, and each service creates its schema and tables on its first startup |
+| Credentials | Database per service: one owner role per service (`cdn_svc`, `user_management_svc`, `posts_svc`), used both to migrate and to serve (`Documentation.md` §6.1) |
 
 ---
 
@@ -52,17 +52,19 @@ This already works without any POM changes, through the Flyway Maven plugin's fu
 
 ```bash
 mvn compile org.flywaydb:flyway-maven-plugin:12.11.0:migrate -pl cdn \
-  -Dflyway.url=jdbc:postgresql://localhost:5432/db \
-  -Dflyway.user=postgres -Dflyway.password=postgres \
+  -Dflyway.url=jdbc:postgresql://localhost:5432/cdn \
+  -Dflyway.user=cdn_svc -Dflyway.password=cdn_svc_password \
   -Dflyway.schemas=cdn \
   -Dflyway.locations=classpath:db/migration
 ```
 
-| Service | `-pl` | `-Dflyway.schemas` |
-|---------|-------|--------------------|
-| cdn | `cdn` | `cdn` |
-| user-management | `user-management` | `user_management` |
-| posts | `posts` | `post_management` |
+| Service | `-pl` | Database (end of `-Dflyway.url`) | `-Dflyway.user` / password | `-Dflyway.schemas` |
+|---------|-------|----------------------------------|----------------------------|--------------------|
+| cdn | `cdn` | `cdn` | `cdn_svc` / `cdn_svc_password` | `cdn` |
+| user-management | `user-management` | `user_management` | `user_management_svc` / `user_management_svc_password` | `user_management` |
+| posts | `posts` | `posts` | `posts_svc` / `posts_svc_password` | `post_management` |
+
+With database per service, each service is migrated in **its own database, as its own role** (the values in `.env`). The role owns the database, so it can create the schema and history table. Other roles, including other services', are refused.
 
 - `compile` comes first so `db/migration` is in `target/classes`, where `classpath:db/migration` finds it.
 - `-Dflyway.schemas` **must** match `spring.flyway.schemas` in the service's `application.properties`. Otherwise the history table is created in a different schema from the one the service checks.
@@ -163,8 +165,8 @@ One `flyway/flyway` container per service, with that service's migrations mounte
     image: flyway/flyway:12
     container_name: cdn-migrations
     command: >
-      -url=jdbc:postgresql://db:5432/${POSTGRES_DB}
-      -user=${POSTGRES_USER} -password=${POSTGRES_PASSWORD}
+      -url=jdbc:postgresql://db:5432/${CDN_DB_NAME}
+      -user=${CDN_DB_USER} -password=${CDN_DB_PASSWORD}
       -schemas=cdn -locations=filesystem:/flyway/sql
       migrate
     volumes:
@@ -194,21 +196,23 @@ Start `db` first (`docker compose up -d db`), run the Maven command from §3 for
 
 ## 7. Optional: Separate Database Roles
 
-This is where manual migration pays off most. It's the per-service roles item from `Architecture.md` §5.1.
+This is where manual migration pays off most. It's the "separate migration and runtime roles" next step from `Architecture.md` §5.1.
+
+Database per service already gives each service its own database and an **owner role** (`cdn_svc`, …), created by `db/init/01-service-databases.sh`. Today the running service uses that owner role, because it migrates on startup. With manual migrations, the owner role is only needed by the migration step, and the service can run with a new, weaker role:
 
 | Role | Used by | Rights |
 |------|---------|--------|
-| `<service>_owner` (for example `cdn_owner`) | The manual migration step only | Owns the schema: DDL, creates the history table |
-| `<service>_app` (for example `cdn_app`) | The running service's datasource | `USAGE` on the schema, `SELECT/INSERT/UPDATE/DELETE` on its tables, plus `SELECT` on `flyway_schema_history` for the startup validation (option B) |
+| `<service>_svc` (exists today, for example `cdn_svc`) | The manual migration step only | Owns the database and schema: DDL, creates the history table |
+| `<service>_app` (new, for example `cdn_app`) | The running service's datasource | `CONNECT` on its database, `USAGE` on the schema, `SELECT/INSERT/UPDATE/DELETE` on its tables, plus `SELECT` on `flyway_schema_history` for the startup validation (option B) |
 
 Grant the app role access to tables created by future migrations once, as the owner:
 
 ```sql
-ALTER DEFAULT PRIVILEGES FOR ROLE cdn_owner IN SCHEMA cdn
+ALTER DEFAULT PRIVILEGES FOR ROLE cdn_svc IN SCHEMA cdn
   GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO cdn_app;
 ```
 
-This removes the shared superuser from the services (Architecture §11, S3). The roles themselves need creating once, for example by an init script on the Postgres container or a dedicated bootstrap migration run by the superuser.
+The `_app` roles and their `CONNECT` grants would be added to `db/init/01-service-databases.sh`, next to the owner roles. Their credentials go in `.env` (for example `CDN_DB_APP_USER` / `CDN_DB_APP_PASSWORD`), and compose would pass the service only the `_app` credentials, and the migration step only the owner credentials. The schema itself only exists after the first migration, so the `USAGE` and `ALTER DEFAULT PRIVILEGES` grants belong in a migration run as the owner, or in the migration step.
 
 ---
 
@@ -230,9 +234,9 @@ If this is implemented:
 
 | Document | Sections |
 |----------|----------|
-| `Documentation.md` | §6.1 (who migrates, the startup check, the manual command), §10 (new property, migration credentials), §11 (compose migration step, first-run instructions), §12 (tests still migrate) |
+| `Documentation.md` | §6.1 (runtime vs owner roles, if §7 is done), §6.2 (who migrates, the startup check, the manual command), §10 (new property, migration credentials), §11 (compose migration step, first-run instructions), §12 (tests still migrate) |
 | `Architecture.md` | §5.1 (roles, if §7 is done), §5.3 (migration flow), §16 ("Database migrations at deploy time" row) |
-| This document | Change the status to implemented, or remove it and fold the result into `Documentation.md` §6.1 |
+| This document | Change the status to implemented, or remove it and fold the result into `Documentation.md` §6.2 |
 
 ---
 

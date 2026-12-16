@@ -14,12 +14,11 @@ services:
       context: .
       dockerfile: cdn/Dockerfile
     container_name: cdn
-    env_file:
-      - .env
     environment:
-      - SPRING_DATASOURCE_URL=${POSTGRES_URL}
-      - SPRING_DATASOURCE_USERNAME=${POSTGRES_USER}
-      - SPRING_DATASOURCE_PASSWORD=${POSTGRES_PASSWORD}
+      # Database per service: this service's own database and role only (see db/init).
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://db:5432/${CDN_DB_NAME}
+      - SPRING_DATASOURCE_USERNAME=${CDN_DB_USER}
+      - SPRING_DATASOURCE_PASSWORD=${CDN_DB_PASSWORD}
     ports:
       - "8080:8080"
     volumes:
@@ -34,8 +33,6 @@ services:
       context: .
       dockerfile: notifications/Dockerfile
     container_name: notifications
-    env_file:
-      - .env
     ports:
       - "8083:8080"
     depends_on:
@@ -48,12 +45,11 @@ services:
       context: .
       dockerfile: user-management/Dockerfile
     container_name: user-management
-    env_file:
-      - .env
     environment:
-      - SPRING_DATASOURCE_URL=${POSTGRES_URL}
-      - SPRING_DATASOURCE_USERNAME=${POSTGRES_USER}
-      - SPRING_DATASOURCE_PASSWORD=${POSTGRES_PASSWORD}
+      # Database per service: this service's own database and role only (see db/init).
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://db:5432/${USER_MANAGEMENT_DB_NAME}
+      - SPRING_DATASOURCE_USERNAME=${USER_MANAGEMENT_DB_USER}
+      - SPRING_DATASOURCE_PASSWORD=${USER_MANAGEMENT_DB_PASSWORD}
     ports:
       - "8082:8080"
     depends_on:
@@ -72,12 +68,11 @@ services:
       context: .
       dockerfile: posts/Dockerfile
     container_name: posts
-    env_file:
-      - .env
     environment:
-      - SPRING_DATASOURCE_URL=${POSTGRES_URL}
-      - SPRING_DATASOURCE_USERNAME=${POSTGRES_USER}
-      - SPRING_DATASOURCE_PASSWORD=${POSTGRES_PASSWORD}
+      # Database per service: this service's own database and role only (see db/init).
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://db:5432/${POSTS_DB_NAME}
+      - SPRING_DATASOURCE_USERNAME=${POSTS_DB_USER}
+      - SPRING_DATASOURCE_PASSWORD=${POSTS_DB_PASSWORD}
       - USER_MANAGEMENT_URL=http://user-management:8080
       - CDN_URL=http://cdn:8080
     ports:
@@ -95,17 +90,30 @@ services:
     image: postgres:14
     container_name: db
     restart: always
-    env_file:
-      - .env
+    # Database per service on one Postgres server: db/init creates a database and an owner role per
+    # service (no tables) the first time the volume is initialised. Each service then creates and
+    # migrates its own schema with Flyway on startup. After changing db/init or the *_DB_* values,
+    # recreate the volume: docker compose down -v.
     environment:
-      POSTGRES_DB: ${POSTGRES_DB}
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      CDN_DB_NAME: ${CDN_DB_NAME}
+      CDN_DB_USER: ${CDN_DB_USER}
+      CDN_DB_PASSWORD: ${CDN_DB_PASSWORD}
+      USER_MANAGEMENT_DB_NAME: ${USER_MANAGEMENT_DB_NAME}
+      USER_MANAGEMENT_DB_USER: ${USER_MANAGEMENT_DB_USER}
+      USER_MANAGEMENT_DB_PASSWORD: ${USER_MANAGEMENT_DB_PASSWORD}
+      POSTS_DB_NAME: ${POSTS_DB_NAME}
+      POSTS_DB_USER: ${POSTS_DB_USER}
+      POSTS_DB_PASSWORD: ${POSTS_DB_PASSWORD}
+    volumes:
+      - ./db/init:/docker-entrypoint-initdb.d:ro
     ports:
       - "5432:5432"
-    # No init script: each service creates and migrates its own schema with Flyway on startup.
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      # Over TCP on purpose: while the init scripts run, Postgres only listens on its Unix socket,
+      # so this passes only once the service databases exist and the server accepts connections.
+      test: ["CMD-SHELL", "pg_isready -h localhost -U $${POSTGRES_USER} -d postgres"]
       interval: 5s
       timeout: 3s
       retries: 10
@@ -189,10 +197,10 @@ services:
     ports:
       - "6379:6379"
 
-  sonarqube:
-    image: sonarqube:latest
-    container_name: sonarqube
-    environment:
-      - SONAR_ES_BOOTSTRAP_CHECKS_DISABLE=true
-    ports:
-      - "9000:9000"
+#  sonarqube:
+#    image: sonarqube:latest
+#    container_name: sonarqube
+#    environment:
+#      - SONAR_ES_BOOTSTRAP_CHECKS_DISABLE=true
+#    ports:
+#      - "9000:9000"

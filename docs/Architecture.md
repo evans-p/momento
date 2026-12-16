@@ -47,7 +47,7 @@ The main gaps are those typical of a system that was designed as microservices b
 |---|-------|-----|--------|
 | 1 | **Coupling** | Posts calls user-management synchronously on **every write**, only to turn a token into a user id. | Posts can't accept writes while user-management is down. Latency adds up across calls. |
 | 2 | **Data consistency** | User-management writes the follow to the database and sends a Kafka event in the same method, with no outbox. Unfollows publish no event at all. | Events can be lost, or published for changes that were rolled back. Consumers can't stay in sync. |
-| 3 | **Data ownership** | One Postgres database and one superuser shared by every service. Each service now creates and migrates its own schema with Flyway, but with the same credentials. | Schema changes are no longer coupled, but isolation is only a convention: nothing stops a service from reading or writing another's tables. |
+| 3 | **Data ownership** | ✅ Largely resolved: each service has its own database and owner role, can connect to its own database only, and migrates it with Flyway. What remains shared is the Postgres **server**. | An outage, restart or upgrade of that server affects every service, and they compete for its CPU, memory, I/O and connections. |
 | 4 | **Observability** | Health probes are in place (Actuator), but there are no metrics, tracing or correlation ids. | The system can't be debugged once requests cross services, and there are no signals to alert on. |
 | 5 | **Media** | The "CDN" stores files on a local disk and serves them through Spring MVC with no cache headers. Posts proxies every upload through itself. | The CDN can't scale horizontally and carries load a real CDN should take. Every upload transfers the bytes twice. |
 | 6 | **Edge trust** | Every service publishes its port directly, and there is no plan for how identity travels from the gateway to the services. | Gateway authentication can be bypassed. |
@@ -57,7 +57,7 @@ None of these require a redesign. Sections 4–18 analyse each area and section 
 1. Propagate identity from the gateway (this removes gap 1).
 2. Add a transactional outbox (gap 2).
 3. Add Micrometer metrics and tracing (gap 4). Actuator health probes are done.
-4. Give each service its own database credentials (gap 3). Per-service Flyway migrations are done.
+4. ✅ Done: database per service, with per-service credentials and Flyway migrations (gap 3).
 
 ---
 
@@ -79,7 +79,11 @@ graph LR
     end
 
     subgraph Data
-        PG[(PostgreSQL 14, one database<br/>schemas: USER_MANAGEMENT,<br/>POST_MANAGEMENT, CDN<br/>each migrated by its service with Flyway)]
+        subgraph PG["PostgreSQL 14 (one server, database per service)"]
+            PGU[(user_management)]
+            PGP[(posts)]
+            PGC[(cdn)]
+        end
         REDIS[(Redis)]
         FS[/Local disk<br/>/var/cdn/storage/]
         KAFKA[[Kafka<br/>follow-topic]]
@@ -93,9 +97,9 @@ graph LR
     POSTS -- "sync: GET /users/v1/ (every write)" --> UM
     POSTS -- "sync: POST /cdn/v1/assets/upload" --> CDN
 
-    UM --> PG
-    POSTS --> PG
-    CDN --> PG
+    UM --> PGU
+    POSTS --> PGP
+    CDN --> PGC
     CDN --> FS
     UM --> REDIS
     UM -- "UserFollowAvro" --> KAFKA --> NOTIF
@@ -105,9 +109,9 @@ graph LR
 
 | Service | Responsibility | Store | Sync deps | Async |
 |---------|---------------|-------|-----------|-------|
-| user-management | Profiles, follow graph | PG `USER_MANAGEMENT`, Redis | – | Produces `follow-topic` |
-| posts | Posts, likes, comments | PG `POST_MANAGEMENT` | user-management, cdn | – |
-| cdn | Image storage and delivery | PG `CDN`, local disk | – | – |
+| user-management | Profiles, follow graph | PG database `user_management` (role `user_management_svc`), Redis | – | Produces `follow-topic` |
+| posts | Posts, likes, comments | PG database `posts` (role `posts_svc`) | user-management, cdn | – |
+| cdn | Image storage and delivery | PG database `cdn` (role `cdn_svc`), local disk | – | – |
 | notifications | Reacts to social events | – | – | Consumes `follow-topic` (logs only) |
 
 ---
@@ -119,7 +123,7 @@ Legend: ✅ follows the practice · 🟡 partially · ❌ missing or contrary.
 | Practice | Status | Notes |
 |----------|--------|-------|
 | Single responsibility per service | ✅ | Clear purposes. Posts keeps likes and comments together, which is the right call (§4). |
-| Database per service | 🟡 | Separate schemas, each owned and migrated by its own service, but a shared database and a shared superuser (§5). |
+| Database per service | ✅ | One database and one non-superuser owner role per service, each able to connect to its own database only. They share one Postgres server, a deliberate trade-off (§5.1). |
 | Independent schema evolution | ✅ | Flyway per service, with its own history table in its own schema. Tests run the real migrations (§5.3). |
 | Loose coupling / async where possible | 🟡 | Kafka exists, but posts depends synchronously on user-management for every write (§6.1). |
 | Reliable event publishing | ❌ | Database write and Kafka send are separate, with no outbox. No unfollow events (§7.1). |
@@ -176,17 +180,20 @@ The decomposition follows business capabilities, which is the recommended approa
 
 | Aspect | Today | Best practice |
 |--------|-------|---------------|
-| Physical instance | One Postgres, one database for all (a deliberate choice for now) | Separate instances, or at least separate databases, when scale or isolation needs it |
-| Schema | One per service ✅ | – |
-| Credentials | One superuser (`POSTGRES_USER`) for every service | One role per service, granted only on its own schema |
+| Physical instance | One Postgres server shared by all services (a deliberate trade-off for now) | Separate servers when a service's load, availability or upgrade needs justify it |
+| Database | One per service ✅ (`cdn`, `user_management`, `posts`) | – |
+| Schema | One per service, inside its database ✅ | – |
+| Credentials | One non-superuser owner role per service (`cdn_svc`, `user_management_svc`, `posts_svc`), connect rights on its own database only ✅. Each service receives only its own credentials | – |
 | DDL ownership | Each service owns its Flyway migrations and applies them on startup ✅ | – |
 | Test DDL | Tests run the same migrations against an empty Testcontainers database ✅ | – |
 
-A shared instance is an acceptable cost saving early on. Shared credentials are not: any service can read or write any other's tables, so isolation is only a naming convention. Create `cdn_svc`, `user_mgmt_svc` and `posts_svc` roles, each with `USAGE` and DML on its own schema only.
+✅ **Implemented as "one server, separate databases".** `db/init/01-service-databases.sh` creates each service's role and database on the first start of the Postgres volume and revokes the default `PUBLIC` connect right. Postgres can't query across databases, so isolation no longer depends on naming conventions: a service's role is refused by every other database. Details in `Documentation.md` §6.1.
 
-Flyway changes what those roles need. Whoever runs the migrations needs `CREATE` on (or ownership of) the schema, which the runtime role shouldn't have. Two options:
-- **One owner role per service** that both migrates and serves. This is simple, but the running service can then alter its own tables.
-- **Separate roles** (recommended): an owner role used only by Flyway (`spring.flyway.user` / `spring.flyway.password`), and a DML-only runtime role for the datasource. Grant the runtime role access to future tables with `ALTER DEFAULT PRIVILEGES` in the owner's schema.
+Why one server rather than one per service: it costs nothing extra to run or operate locally. Moving a service to its own server later is a dump/restore plus a URL and credentials change, with no code change. The price is a shared failure domain and shared resources (CPU, memory, I/O, `max_connections`): an outage or upgrade of the server affects every service.
+
+**Possible next step: separate migration and runtime roles.** Today each service's role owns its database, because Flyway (running inside the service) needs to create schemas and tables. The running service can therefore also alter or drop its own tables. To remove that, split each role in two:
+- an owner role used only for migrations (`spring.flyway.user` / `spring.flyway.password`, or a manual migration step, see `Manual-Migrations.md`);
+- a DML-only runtime role for the datasource, granted access to future tables with `ALTER DEFAULT PRIVILEGES` in the owner's schema.
 
 ### 5.2 Consistency of denormalized counters
 
@@ -202,9 +209,9 @@ Adopt the posts approach in user-management. Use atomic increments with a `CHECK
 
 ### 5.3 Schema evolution
 
-✅ **Done.** cdn, user-management and posts each manage their schema with Flyway (details in `Documentation.md` §6.1):
+✅ **Done.** cdn, user-management and posts each manage their schema with Flyway (details in `Documentation.md` §6.2):
 - Migrations live in each service's `src/main/resources/db/migration` and run on startup, before JPA starts.
-- Each service has its own history table in its own schema (`cdn.flyway_schema_history`, …), so services migrate and deploy independently on the shared database.
+- Each service has its own history table in its own schema (`cdn.flyway_schema_history`, …), so services migrate and deploy independently.
 - The shared `db/ddl.sql` init script and the hand-copied test DDL files are gone. Testcontainers tests start from an empty database and run the real migrations.
 - `spring.jpa.hibernate.ddl-auto=validate` makes a service fail on startup if an entity and the migrated schema disagree.
 - Baselining is off. Flyway refuses to start on a non-empty schema that has no history table, so a misconfigured datasource pointing at some other schema fails loudly instead of being silently adopted. Local databases from the old init script must be recreated once (`docker compose down -v`).
@@ -400,7 +407,7 @@ Token validation is deferred to the gateway (see the scope note). The remaining 
 |---|---------|----------|----------------|
 | S1 | Services are reachable directly, bypassing the gateway | High | §8.1: internal networks, no published ports, NetworkPolicies. |
 | S2 | `../.env` with database credentials is committed | High | Remove it from git (and rotate the credentials), commit a `.env.example`, and use a secret store (Kubernetes Secrets, Vault or SOPS) in deployed environments. |
-| S3 | Single Postgres superuser shared by all services | High | One least-privilege role per service (§5.1). |
+| S3 | ✅ Resolved: services no longer use the Postgres superuser. Each has its own non-superuser role that owns its database and can connect to nothing else | – | Next step: split each role into a migration owner and a DML-only runtime role (§5.1). |
 | S4 | **The full token is logged** when it can't be decoded (`JwtServiceImpl`: `"Invalid token: {}"`) | High | Never log credentials. Log a reason only. |
 | S5 | PII in logs (email in `register` / `getLoggedInUser` warnings) | Medium | Log internal ids, not email. |
 | S6 | Kafka PLAINTEXT, Redis without auth, Schema Registry open | Medium (prod) | SASL/TLS for Kafka, ACLs per service principal, Redis `requirepass` or ACL users with TLS, authentication on Schema Registry. |
@@ -574,7 +581,7 @@ Key properties of the target:
 | 1 | Add Actuator (liveness and readiness), Micrometer + Prometheus, and Micrometer Tracing (OTel) with `traceId` in logs, to all services | §10 | 🟡 Actuator done. Metrics and tracing open |
 | 2 | Stop logging tokens and emails. Remove `../.env` from git, rotate the credentials, add `.env.example` | §11 S2, S4, S5 | ❌ Open |
 | 3 | Unpublish service ports in compose except for local debugging. Add healthchecks and `condition: service_healthy` | §8.1, §16 | 🟡 Service and Postgres healthchecks done. Ports still published. Kafka and Redis healthchecks open |
-| 4 | One Postgres role per service. Flyway migrations per service, used by Testcontainers too | §5.1, §5.3 | 🟡 Flyway done (single shared database kept for now). Per-service roles open |
+| 4 | One Postgres role per service. Flyway migrations per service, used by Testcontainers too | §5.1, §5.3 | ✅ Done: database and owner role per service on one Postgres server, Flyway per service. Optional: separate migration/runtime roles |
 | 5 | Fix the CDN content type, add immutable `Cache-Control` and `ETag`, add the `CONTENT_HASH` unique constraint | §12 | 🟡 Content type fixed. Unique constraint done (cdn `V2` migration). Cache headers open |
 
 ### Phase 2: Decoupling & reliability
