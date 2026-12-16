@@ -20,7 +20,6 @@ Momento is a social media like app, built in java.
 - enhance UserFollowAvro
 - Think more about notifications: Maybe implement them using WebSockets https://claude.ai/chat/da3efdec-365a-4302-b951-e73f95a0c2a2
 - Add stress testing with Gatling
-- Spring Boot Actuator
 - Spring Modulith
 - flyway
 - pom cleanup
