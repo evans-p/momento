@@ -47,7 +47,7 @@ The main gaps are those typical of a system that was designed as microservices b
 |---|-------|-----|--------|
 | 1 | **Coupling** | Posts calls user-management synchronously on **every write**, only to turn a token into a user id. | Posts can't accept writes while user-management is down. Latency adds up across calls. |
 | 2 | **Data consistency** | User-management writes the follow to the database and sends a Kafka event in the same method, with no outbox. Unfollows publish no event at all. | Events can be lost, or published for changes that were rolled back. Consumers can't stay in sync. |
-| 3 | **Data ownership** | One Postgres instance, one superuser, one shared `db/ddl.sql`, and no migrations. | The schemas are only separated by naming. Deployments are coupled, and nothing stops a service from reading another's tables. |
+| 3 | **Data ownership** | One Postgres instance, one superuser, one shared `../db/ddl.sql`, and no migrations. | The schemas are only separated by naming. Deployments are coupled, and nothing stops a service from reading another's tables. |
 | 4 | **Observability** | No health endpoints, metrics, tracing or correlation ids. | The system can't be operated or debugged once requests cross services, and a gateway or Kubernetes can't probe it. |
 | 5 | **Media** | The "CDN" stores files on a local disk and serves them through Spring MVC with no cache headers. Posts proxies every upload through itself. | The CDN can't scale horizontally and carries load a real CDN should take. Every upload transfers the bytes twice. |
 | 6 | **Edge trust** | Every service publishes its port directly, and there is no plan for how identity travels from the gateway to the services. | Gateway authentication can be bypassed. |
@@ -135,7 +135,7 @@ Legend: ✅ follows the practice · 🟡 partially · ❌ missing or contrary.
 | Edge gateway | 🟡 | Planned. Services are currently exposed directly (§8). |
 | Zero-trust between services | ❌ | No network isolation, no service identity (§11). |
 | Stateless services | 🟡 | All are stateless except cdn, which writes to local disk (§12). |
-| Externalized config (12-factor) | 🟡 | Environment variables with defaults. `.env` with secrets is committed (§15). |
+| Externalized config (12-factor) | 🟡 | Environment variables with defaults. `../.env` with secrets is committed (§15). |
 | Containerization | 🟡 | Multi-stage builds, but they run as root with no `HEALTHCHECK` (§16). |
 | Automated quality gates | ✅ | Spotless, PMD, CPD, SpotBugs, OWASP, Enforcer, PIT, ArchUnit. |
 | Integration testing with real infra | ✅ | Testcontainers. |
@@ -179,7 +179,7 @@ The decomposition follows business capabilities, which is the recommended approa
 | Physical instance | One Postgres for all | Separate instances, or at least separate databases, when scale or isolation needs it |
 | Schema | One per service ✅ | – |
 | Credentials | One superuser (`POSTGRES_USER`) for every service | One role per service, granted only on its own schema |
-| DDL ownership | `db/ddl.sql` mounted into the shared container | Each service owns its migrations and applies them itself |
+| DDL ownership | `../db/ddl.sql` mounted into the shared container | Each service owns its migrations and applies them itself |
 | Test DDL | Hand-copied into each module | Generated from the same migrations |
 
 A shared instance is an acceptable cost saving early on. Shared credentials are not: any service can read or write any other's tables, so isolation is only a naming convention. Create `cdn_svc`, `user_mgmt_svc` and `posts_svc` roles, each with `USAGE` and DML on its own schema only.
@@ -200,7 +200,7 @@ Adopt the posts approach in user-management. Use atomic increments with a `CHECK
 
 There is no Flyway or Liquibase. It is already on the README's TODO list. With several services sharing one Postgres, per-service migrations matter even more:
 - Each service needs its own history table, for example `flyway_schema_history` in its own schema.
-- Each service must be deployable without touching `db/ddl.sql`.
+- Each service must be deployable without touching `../db/ddl.sql`.
 - Testcontainers tests should run the real migrations instead of a copied DDL file.
 
 ### 5.4 Data lifecycle
@@ -328,7 +328,7 @@ The planned gateway (Spring Cloud Gateway or Nginx) is the right place for:
 
 Delegating authentication to the gateway is a standard pattern, but it only works if the gateway can't be bypassed:
 
-1. **Don't publish service ports.** In `docker-compose.yml`, `cdn`, `user-management`, `notifications` and `posts` all map host ports. In production, only the gateway should be reachable from outside. Use an internal network, and Kubernetes `NetworkPolicy` to allow only gateway → services and the known service → service paths.
+1. **Don't publish service ports.** In `../docker-compose.yml`, `cdn`, `user-management`, `notifications` and `posts` all map host ports. In production, only the gateway should be reachable from outside. Use an internal network, and Kubernetes `NetworkPolicy` to allow only gateway → services and the known service → service paths.
 2. **Never trust identity headers from outside.** The gateway strips them, and the services only accept them from the internal network.
 3. **Consider service identity later.** mTLS through a service mesh (Linkerd or Istio), or signed internal tokens, so a compromised pod can't impersonate the gateway.
 4. **Authorization stays in the services.** The gateway answers "who is this?". Ownership checks ("can this user edit this post?") belong in the owning service. Posts has no edit or delete endpoints yet; when they're added, they must check `ownerId == X-User-Id`.
@@ -387,7 +387,7 @@ Token validation is deferred to the gateway (see the scope note). The remaining 
 | # | Finding | Severity | Recommendation |
 |---|---------|----------|----------------|
 | S1 | Services are reachable directly, bypassing the gateway | High | §8.1: internal networks, no published ports, NetworkPolicies. |
-| S2 | `.env` with database credentials is committed | High | Remove it from git (and rotate the credentials), commit a `.env.example`, and use a secret store (Kubernetes Secrets, Vault or SOPS) in deployed environments. |
+| S2 | `../.env` with database credentials is committed | High | Remove it from git (and rotate the credentials), commit a `.env.example`, and use a secret store (Kubernetes Secrets, Vault or SOPS) in deployed environments. |
 | S3 | Single Postgres superuser shared by all services | High | One least-privilege role per service (§5.1). |
 | S4 | **The full token is logged** when it can't be decoded (`JwtServiceImpl`: `"Invalid token: {}"`) | High | Never log credentials. Log a reason only. |
 | S5 | PII in logs (email in `register` / `getLoggedInUser` warnings) | Medium | Log internal ids, not email. |
@@ -451,7 +451,7 @@ The service called "cdn" is really a **media service**: it stores image files an
   - ConfigMaps and Secrets provide configuration. Spring Boot reads them through environment variables or `spring.config.import=configtree:`.
 
   Adding Eureka and Config Server would mean running and securing two more components for no gain. Use them only if you deploy outside Kubernetes.
-- ❌ Secrets in a committed `.env` file. See S2.
+- ❌ Secrets in a committed `../.env` file. See S2.
 
 ---
 
@@ -560,7 +560,7 @@ Key properties of the target:
 | # | Action | Sections |
 |---|--------|----------|
 | 1 | Add Actuator (liveness and readiness), Micrometer + Prometheus, and Micrometer Tracing (OTel) with `traceId` in logs, to all services | §10 |
-| 2 | Stop logging tokens and emails. Remove `.env` from git, rotate the credentials, add `.env.example` | §11 S2, S4, S5 |
+| 2 | Stop logging tokens and emails. Remove `../.env` from git, rotate the credentials, add `.env.example` | §11 S2, S4, S5 |
 | 3 | Unpublish service ports in compose except for local debugging. Add healthchecks and `condition: service_healthy` | §8.1, §16 |
 | 4 | One Postgres role per service. Flyway migrations per service, used by Testcontainers too | §5.1, §5.3 |
 | 5 | Fix the CDN content type, add immutable `Cache-Control` and `ETag`, add the `CONTENT_HASH` unique constraint | §12 |
