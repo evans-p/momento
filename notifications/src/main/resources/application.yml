@@ -14,3 +14,17 @@ spring:
       properties:
         schema.registry.url: http://schema-registry:8081
         specific.avro.reader: true
+
+## Actuator. Management endpoints listen on their own port, which is never published or routed
+## through the gateway. Readiness keeps its default (readinessState only): Kafka being unavailable
+## just pauses consumption, it is not a reason to stop routing to or restart the service.
+management:
+  server:
+    port: ${MANAGEMENT_PORT:8081}
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: never

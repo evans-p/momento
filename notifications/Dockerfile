@@ -19,5 +19,5 @@ RUN mvn package spring-boot:repackage -DskipTests -pl notifications
 FROM eclipse-temurin:21-jre-alpine
 WORKDIR /app
 COPY --from=build /app/notifications/target/*.jar ./app.jar
-EXPOSE 8080
+EXPOSE 8080 8081
 CMD ["java", "-jar", "app.jar"]

@@ -128,7 +128,7 @@ Legend: ✅ follows the practice · 🟡 partially · ❌ missing or contrary.
 | Timeouts on remote calls | 🟡 | Set in posts. Nowhere else. |
 | Retries / circuit breakers / bulkheads | ❌ | None (§9). |
 | Graceful degradation | 🟡 | Redis errors are tolerated. Posts reads work while user-management is down. Writes don't. |
-| Health checks / readiness | ❌ | No Actuator (§10). |
+| Health checks / readiness | ✅ | Actuator liveness and readiness on a separate management port, used by compose healthchecks (§10). |
 | Metrics | ❌ | None. |
 | Distributed tracing / correlation id | ❌ | None. |
 | Structured, PII-safe logging | ❌ | Plain text. The email is logged, and user-management logs the full raw token when it can't decode it (§11). |

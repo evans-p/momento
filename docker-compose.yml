@@ -1,3 +1,12 @@
+# Healthcheck shared by the Spring services: Actuator readiness on the internal management port
+# (8081 inside each container, not published).
+x-actuator-healthcheck: &actuator-healthcheck
+  test: ["CMD", "wget", "-q", "-O", "-", "http://localhost:8081/actuator/health/readiness"]
+  interval: 10s
+  timeout: 3s
+  retries: 5
+  start_period: 60s
+
 services:
 
   cdn:
@@ -17,6 +26,7 @@ services:
       - C:/var/cdn/storage:/var/cdn/storage
     depends_on:
       - db
+    healthcheck: *actuator-healthcheck
 
   notifications:
     build:
@@ -30,6 +40,7 @@ services:
     depends_on:
       - kafka
       - schema-registry
+    healthcheck: *actuator-healthcheck
 
   user-management:
     build:
@@ -49,6 +60,7 @@ services:
       - kafka
       - schema-registry
       - redis
+    healthcheck: *actuator-healthcheck
 
   posts:
     build:
@@ -66,9 +78,13 @@ services:
     ports:
       - "8084:8080"
     depends_on:
-      - db
-      - cdn
-      - user-management
+      db:
+        condition: service_started
+      cdn:
+        condition: service_healthy
+      user-management:
+        condition: service_healthy
+    healthcheck: *actuator-healthcheck
 
   db:
     image: postgres:14

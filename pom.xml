@@ -224,6 +224,15 @@
                 <plugin>
                     <groupId>org.springframework.boot</groupId>
                     <artifactId>spring-boot-maven-plugin</artifactId>
+                    <executions>
+                        <!-- META-INF/build-info.properties, served by /actuator/info -->
+                        <execution>
+                            <id>build-info</id>
+                            <goals>
+                                <goal>build-info</goal>
+                            </goals>
+                        </execution>
+                    </executions>
                     <configuration>
                         <excludes>
                             <exclude>
@@ -312,6 +321,8 @@
                     <configuration>
                         <skip>${skipDependencyCheck}</skip>
                         <failBuildOnCVSS>7</failBuildOnCVSS>
+                        <!-- Sonatype OSS Index now rejects unauthenticated requests (401); NVD data is used instead -->
+                        <ossindexAnalyzerEnabled>false</ossindexAnalyzerEnabled>
                         <suppressionFiles>
                             <suppressionFile>${maven.multiModuleProjectDirectory}/dependency-check-suppressions.xml</suppressionFile>
                         </suppressionFiles>

@@ -544,6 +544,28 @@ The posts handler returns **404** for `NoResourceFoundException`. cdn and user-m
 
 Swagger UI comes from springdoc and is served at `/swagger-ui.html` on cdn and user-management (for example `http://localhost:8080/swagger-ui.html` for the CDN).
 
+### Management endpoints (Spring Boot Actuator)
+
+Every service serves Actuator on a separate management port, `8081` inside the container (`MANAGEMENT_PORT`). That port is not published by docker-compose and must never be routed through the gateway. Nothing under `/actuator` is served on the application port.
+
+| Endpoint | Purpose |
+|----------|---------|
+| `/actuator/health/liveness` | Is the process healthy? Only reflects the application itself, never remote dependencies, so an outage of Postgres or Kafka never restarts every instance at once. |
+| `/actuator/health/readiness` | Can this instance serve traffic right now? Used by the compose `healthcheck` (and later Kubernetes readiness probes). |
+| `/actuator/health` | Overall status. Details are hidden (`show-details=never`). |
+| `/actuator/info` | Build information (artifact, version, build time) from the `build-info` goal. |
+
+What each service's readiness checks:
+
+| Service | Readiness includes | Deliberately left out |
+|---------|-------------------|-----------------------|
+| cdn | `db`, `diskSpace` (on `cdn.storage.location`) | – |
+| user-management | `db` | `redis` (cache errors are tolerated), Kafka |
+| posts | `db` | user-management, cdn (a downstream outage must not take posts out of rotation) |
+| notifications | application state only | Kafka (consumption just pauses) |
+
+From inside the compose network: `docker exec posts wget -qO- http://localhost:8081/actuator/health/readiness`.
+
 ---
 
 ## 11. Building & Running
