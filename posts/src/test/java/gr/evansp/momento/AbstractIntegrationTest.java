@@ -34,7 +34,6 @@ public abstract class AbstractIntegrationTest extends AbstractUnitTest {
           .withUsername("postgres")
           .withPassword("postgres")
           .withExposedPorts(5432)
-          .withInitScript("sql/ddl.sql")
           .waitingFor(Wait.forLogMessage(".*database system is ready to accept connections.*", 2));
 
   static {

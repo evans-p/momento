@@ -4,7 +4,7 @@
 >
 > **Scope note:** token signature validation is out of scope. It will be done centrally by an API gateway. The analysis still covers what a gateway-based trust model requires from the services behind it (§8).
 >
-> Companion document: [`DOCUMENTATION.md`](DOCUMENTATION.md) describes the services, APIs and schemas in detail.
+> Companion document: [`Documentation.md`](Documentation.md) describes the services, APIs and schemas in detail.
 
 ---
 
@@ -47,8 +47,8 @@ The main gaps are those typical of a system that was designed as microservices b
 |---|-------|-----|--------|
 | 1 | **Coupling** | Posts calls user-management synchronously on **every write**, only to turn a token into a user id. | Posts can't accept writes while user-management is down. Latency adds up across calls. |
 | 2 | **Data consistency** | User-management writes the follow to the database and sends a Kafka event in the same method, with no outbox. Unfollows publish no event at all. | Events can be lost, or published for changes that were rolled back. Consumers can't stay in sync. |
-| 3 | **Data ownership** | One Postgres instance, one superuser, one shared `../db/ddl.sql`, and no migrations. | The schemas are only separated by naming. Deployments are coupled, and nothing stops a service from reading another's tables. |
-| 4 | **Observability** | No health endpoints, metrics, tracing or correlation ids. | The system can't be operated or debugged once requests cross services, and a gateway or Kubernetes can't probe it. |
+| 3 | **Data ownership** | One Postgres database and one superuser shared by every service. Each service now creates and migrates its own schema with Flyway, but with the same credentials. | Schema changes are no longer coupled, but isolation is only a convention: nothing stops a service from reading or writing another's tables. |
+| 4 | **Observability** | Health probes are in place (Actuator), but there are no metrics, tracing or correlation ids. | The system can't be debugged once requests cross services, and there are no signals to alert on. |
 | 5 | **Media** | The "CDN" stores files on a local disk and serves them through Spring MVC with no cache headers. Posts proxies every upload through itself. | The CDN can't scale horizontally and carries load a real CDN should take. Every upload transfers the bytes twice. |
 | 6 | **Edge trust** | Every service publishes its port directly, and there is no plan for how identity travels from the gateway to the services. | Gateway authentication can be bypassed. |
 | 7 | **Messaging robustness** | No dead-letter topic, no event ids, a date-only event timestamp, auto-created topics and replication factor 1. | Bad messages block or vanish. Consumers can't deduplicate. |
@@ -56,8 +56,8 @@ The main gaps are those typical of a system that was designed as microservices b
 None of these require a redesign. Sections 4–18 analyse each area and section 20 orders the fixes. The highest-value steps are:
 1. Propagate identity from the gateway (this removes gap 1).
 2. Add a transactional outbox (gap 2).
-3. Add Actuator, Micrometer and tracing (gap 4).
-4. Give each service its own database credentials and Flyway migrations (gap 3).
+3. Add Micrometer metrics and tracing (gap 4). Actuator health probes are done.
+4. Give each service its own database credentials (gap 3). Per-service Flyway migrations are done.
 
 ---
 
@@ -79,7 +79,7 @@ graph LR
     end
 
     subgraph Data
-        PG[(PostgreSQL 14<br/>schemas: USER_MANAGEMENT,<br/>POST_MANAGEMENT, CDN)]
+        PG[(PostgreSQL 14, one database<br/>schemas: USER_MANAGEMENT,<br/>POST_MANAGEMENT, CDN<br/>each migrated by its service with Flyway)]
         REDIS[(Redis)]
         FS[/Local disk<br/>/var/cdn/storage/]
         KAFKA[[Kafka<br/>follow-topic]]
@@ -119,8 +119,8 @@ Legend: ✅ follows the practice · 🟡 partially · ❌ missing or contrary.
 | Practice | Status | Notes |
 |----------|--------|-------|
 | Single responsibility per service | ✅ | Clear purposes. Posts keeps likes and comments together, which is the right call (§4). |
-| Database per service | 🟡 | Separate schemas, but a shared instance, a shared superuser and one shared init script (§5). |
-| Independent schema evolution | ❌ | No migration tool. DDL lives in one shared file (§5.3). |
+| Database per service | 🟡 | Separate schemas, each owned and migrated by its own service, but a shared database and a shared superuser (§5). |
+| Independent schema evolution | ✅ | Flyway per service, with its own history table in its own schema. Tests run the real migrations (§5.3). |
 | Loose coupling / async where possible | 🟡 | Kafka exists, but posts depends synchronously on user-management for every write (§6.1). |
 | Reliable event publishing | ❌ | Database write and Kafka send are separate, with no outbox. No unfollow events (§7.1). |
 | Idempotent consumers, DLQ | ❌ | No event id, no dead-letter topic (§7.3). |
@@ -136,7 +136,7 @@ Legend: ✅ follows the practice · 🟡 partially · ❌ missing or contrary.
 | Zero-trust between services | ❌ | No network isolation, no service identity (§11). |
 | Stateless services | 🟡 | All are stateless except cdn, which writes to local disk (§12). |
 | Externalized config (12-factor) | 🟡 | Environment variables with defaults. `../.env` with secrets is committed (§15). |
-| Containerization | 🟡 | Multi-stage builds, but they run as root with no `HEALTHCHECK` (§16). |
+| Containerization | 🟡 | Multi-stage builds and compose healthchecks, but the images run as root and have no `HEALTHCHECK` of their own (§16). |
 | Automated quality gates | ✅ | Spotless, PMD, CPD, SpotBugs, OWASP, Enforcer, PIT, ArchUnit. |
 | Integration testing with real infra | ✅ | Testcontainers. |
 | Consumer-driven contract tests | ❌ | None (§17). |
@@ -176,13 +176,17 @@ The decomposition follows business capabilities, which is the recommended approa
 
 | Aspect | Today | Best practice |
 |--------|-------|---------------|
-| Physical instance | One Postgres for all | Separate instances, or at least separate databases, when scale or isolation needs it |
+| Physical instance | One Postgres, one database for all (a deliberate choice for now) | Separate instances, or at least separate databases, when scale or isolation needs it |
 | Schema | One per service ✅ | – |
 | Credentials | One superuser (`POSTGRES_USER`) for every service | One role per service, granted only on its own schema |
-| DDL ownership | `../db/ddl.sql` mounted into the shared container | Each service owns its migrations and applies them itself |
-| Test DDL | Hand-copied into each module | Generated from the same migrations |
+| DDL ownership | Each service owns its Flyway migrations and applies them on startup ✅ | – |
+| Test DDL | Tests run the same migrations against an empty Testcontainers database ✅ | – |
 
 A shared instance is an acceptable cost saving early on. Shared credentials are not: any service can read or write any other's tables, so isolation is only a naming convention. Create `cdn_svc`, `user_mgmt_svc` and `posts_svc` roles, each with `USAGE` and DML on its own schema only.
+
+Flyway changes what those roles need. Whoever runs the migrations needs `CREATE` on (or ownership of) the schema, which the runtime role shouldn't have. Two options:
+- **One owner role per service** that both migrates and serves. This is simple, but the running service can then alter its own tables.
+- **Separate roles** (recommended): an owner role used only by Flyway (`spring.flyway.user` / `spring.flyway.password`), and a DML-only runtime role for the datasource. Grant the runtime role access to future tables with `ALTER DEFAULT PRIVILEGES` in the owner's schema.
 
 ### 5.2 Consistency of denormalized counters
 
@@ -198,10 +202,18 @@ Adopt the posts approach in user-management. Use atomic increments with a `CHECK
 
 ### 5.3 Schema evolution
 
-There is no Flyway or Liquibase. It is already on the README's TODO list. With several services sharing one Postgres, per-service migrations matter even more:
-- Each service needs its own history table, for example `flyway_schema_history` in its own schema.
-- Each service must be deployable without touching `../db/ddl.sql`.
-- Testcontainers tests should run the real migrations instead of a copied DDL file.
+✅ **Done.** cdn, user-management and posts each manage their schema with Flyway (details in `Documentation.md` §6.1):
+- Migrations live in each service's `src/main/resources/db/migration` and run on startup, before JPA starts.
+- Each service has its own history table in its own schema (`cdn.flyway_schema_history`, …), so services migrate and deploy independently on the shared database.
+- The shared `db/ddl.sql` init script and the hand-copied test DDL files are gone. Testcontainers tests start from an empty database and run the real migrations.
+- `spring.jpa.hibernate.ddl-auto=validate` makes a service fail on startup if an entity and the migrated schema disagree.
+- Baselining is off. Flyway refuses to start on a non-empty schema that has no history table, so a misconfigured datasource pointing at some other schema fails loudly instead of being silently adopted. Local databases from the old init script must be recreated once (`docker compose down -v`).
+- Schema fixes go through migrations. The first one, cdn's `V2__unique_content_hash.sql`, adds the `CONTENT_HASH` unique constraint and keeps existing duplicate rows downloadable instead of deleting them (§12).
+
+Remaining practices to adopt as the schema evolves:
+- **Expand/contract for rolling deployments.** During a rolling deployment the old and the new version run against the same schema. Make every migration backward-compatible with the previous release: add columns as nullable or with defaults, backfill, switch the code, and only drop or rename in a later release.
+- **Several replicas starting together are safe.** Flyway takes a Postgres advisory lock while migrating, so only one instance applies a migration. Long-running migrations, such as large backfills or index builds, do delay startup and readiness. Run those as a pre-deploy job, or use `CREATE INDEX CONCURRENTLY` in a non-transactional migration.
+- **Data-preserving fixes.** When a constraint is tightened, repair existing rows in the same migration without breaking references held by other services, as V2 does for asset file names.
 
 ### 5.4 Data lifecycle
 
@@ -367,15 +379,15 @@ Recommendations:
 
 ## 10. Observability
 
-There is currently none beyond plain log lines. This is the biggest operational gap, and the cheapest to close.
+Health probes are in place. Everything else is still missing: beyond health there are only plain log lines. This is the biggest operational gap, and the cheapest to close.
 
 | Pillar | Recommendation |
 |--------|----------------|
-| **Health** | Add `spring-boot-starter-actuator` to every service. Expose `/actuator/health/liveness` and `/actuator/health/readiness`, with database, Redis and Kafka indicators included in readiness. Use them in compose `healthcheck` / `depends_on: condition: service_healthy` and in Kubernetes probes. |
+| **Health** | ✅ Done. Every service runs Actuator on a separate management port (8081, not published) with `/actuator/health/liveness` and `/actuator/health/readiness`. Readiness includes only what the service can't work without: the database everywhere, plus the storage volume in cdn. Redis, Kafka and downstream services are left out on purpose. Compose healthchecks use readiness. Reuse the same endpoints for Kubernetes probes. |
 | **Metrics** | Micrometer + Prometheus registry (`/actuator/prometheus`). Key signals: HTTP RED metrics per endpoint, Hikari pool usage, Feign client latency and errors, Kafka consumer lag, cache hit ratio, and CDN bytes served. |
 | **Tracing** | Micrometer Tracing + OpenTelemetry exporter (to Tempo, Jaeger or Zipkin). The W3C `traceparent` header propagates automatically through MVC, Feign and Kafka (enable observation on `KafkaTemplate` and listener containers). |
-| **Correlation in logs** | Include `traceId` and `spanId` in the log pattern. Spring Boot 3.4 can do this automatically once tracing is present. |
-| **Structured logs** | Spring Boot 3.4's built-in structured logging (`logging.structured.format.console=ecs` or `logstash`), shipped to Loki or ELK. |
+| **Correlation in logs** | Include `traceId` and `spanId` in the log pattern. Spring Boot 4 does this automatically once tracing is present. |
+| **Structured logs** | Spring Boot's built-in structured logging (`logging.structured.format.console=ecs` or `logstash`), shipped to Loki or ELK. |
 | **Dashboards & alerts** | A golden-signals dashboard per service. Alerts on 5xx rate, p99 latency, consumer lag, DLT growth and connection pool saturation. |
 
 ---
@@ -392,7 +404,7 @@ Token validation is deferred to the gateway (see the scope note). The remaining 
 | S4 | **The full token is logged** when it can't be decoded (`JwtServiceImpl`: `"Invalid token: {}"`) | High | Never log credentials. Log a reason only. |
 | S5 | PII in logs (email in `register` / `getLoggedInUser` warnings) | Medium | Log internal ids, not email. |
 | S6 | Kafka PLAINTEXT, Redis without auth, Schema Registry open | Medium (prod) | SASL/TLS for Kafka, ACLs per service principal, Redis `requirepass` or ACL users with TLS, authentication on Schema Registry. |
-| S7 | Swagger UI exposed by every service | Low | Disable it in production (`springdoc.swagger-ui.enabled=false`), or publish one aggregated spec at the gateway behind authentication. |
+| S7 | OpenAPI spec (`/v3/api-docs`) exposed by every REST service (there is no Swagger UI) | Low | Disable it in production (`springdoc.api-docs.enabled=false`), or publish one aggregated spec at the gateway behind authentication. |
 | S8 | Containers run as root | Medium | Add a non-root `USER` to the Dockerfiles, a read-only root filesystem where possible, and drop capabilities. |
 | S9 | No dependency/image scanning beyond OWASP DC | Low | Add container image scanning (Trivy) to CI. Generate an SBOM (CycloneDX plugin). |
 | S10 | Input hardening | ✅ | Strong validation everywhere: CDN magic-byte checks, UUID patterns, text sanitization, size limits. Keep it up. |
@@ -408,11 +420,11 @@ The service called "cdn" is really a **media service**: it stores image files an
 | Storage | Local filesystem volume | The service is stateful, so it can't be scaled horizontally or rescheduled freely. A lost volume means lost data. | Object storage (S3, GCS or MinIO for local dev) behind a `StorageService` interface. |
 | Delivery | Spring MVC streams every file | Every image view uses an application thread and a database lookup. | Serve through a real CDN or an Nginx cache in front of object storage. The app only handles uploads and metadata. |
 | Cache headers | None | Browsers and proxies can't cache anything. | Files are content-addressed and never change, so send `Cache-Control: public, max-age=31536000, immutable` and an `ETag` (the content hash). |
-| Content-Type on GET | Always `image/png` (bug in `FileContentTypes.getContentType`) | JPEGs are served with the wrong type. | Use the `contentType` stored in the `ASSET` row. |
+| Content-Type on GET | ✅ Fixed: derived from the file extension | – | Optionally use the `contentType` already stored in the `ASSET` row, so there is a single source of truth. |
 | Deduplication | Global MD5 across all users | Two users share one asset. Deleting one user's image would affect the other. MD5 is collision-prone. | Deduplicate the stored bytes (keyed by SHA-256), but give each upload its own asset record with its own owner and lifecycle. |
 | Upload path | Proxied through posts | §6.2 | Upload directly (or with pre-signed URLs). Track `PENDING` → `ATTACHED`. |
 | Image processing | None | Clients download full-size originals. | Later: generate thumbnails and responsive sizes asynchronously after upload, triggered by an `AssetUploaded` event. |
-| Metadata uniqueness | `CONTENT_HASH` is `unique` in JPA but only indexed in the DDL | Concurrent duplicate uploads can create two rows. | Add the unique constraint in the migration. |
+| Metadata uniqueness | ✅ `CONTENT_HASH` unique constraint added by the `V2` migration | When two identical uploads race, the second gets a `500`. A retry deduplicates normally. | Optionally catch the constraint violation in the upload path and return the winning asset. |
 
 ---
 
@@ -462,11 +474,11 @@ The service called "cdn" is really a **media service**: it stores image files an
 | Monorepo, one parent POM | ✅ (for this size) | Consistent versions and shared plugin config. CI rebuilds every module on every change. Use path filters per module once build times grow. |
 | Multi-stage Dockerfiles, JRE Alpine runtime | ✅ | Use Spring Boot layered jars (`java -Djarmode=tools … extract`) for better layer caching. Add a non-root `USER`. Use `HEALTHCHECK` (or Kubernetes probes) against Actuator. |
 | Image builds copy every module's POM | 🟡 | Required by the reactor. Acceptable. |
-| docker-compose `depends_on` | 🟡 | Without `condition: service_healthy`, services start before Postgres or Kafka are ready and crash-loop. Add healthchecks to `db` and `redis`, and wait on them. |
+| docker-compose `depends_on` | 🟡 | `db` has a `pg_isready` healthcheck, and cdn, user-management and posts wait for it, which they need because they migrate on startup. Posts also waits for cdn and user-management to be ready. Kafka, Schema Registry and Redis are still only waited on until started: add healthchecks to them too. |
 | Host-specific volume (`C:/var/cdn/storage`) | ❌ | Use a named volume. It goes away entirely with object storage. |
-| CI pipeline | ✅ | Strong gates. Add an image build and scan stage, and a contract-test stage. The SpotBugs job currently fails on user-management (pre-existing, see `DOCUMENTATION.md`). |
+| CI pipeline | ✅ | Strong gates, and all of them pass (Spotless, PMD, CPD, SpotBugs, Enforcer). Add an image build and scan stage, and a contract-test stage. |
 | Deployment target | Planned: Kubernetes | Deployments with ≥ 2 replicas for stateless services, `PodDisruptionBudget`, resource requests and limits, HPA on CPU or request rate, and readiness and liveness probes. The CDN can only scale once it uses object storage. |
-| Database migrations at deploy time | ❌ | Flyway on startup per service (§5.3), or as a pre-deploy job. |
+| Database migrations at deploy time | ✅ | Flyway on startup per service (§5.3). Move long-running migrations to a pre-deploy job when they appear. |
 
 ---
 
@@ -475,7 +487,7 @@ The service called "cdn" is really a **media service**: it stores image files an
 | Layer | Status | Notes |
 |-------|--------|-------|
 | Unit tests | ✅ | Validators and the error decoder. |
-| Integration tests (real Postgres, Kafka, Redis) | ✅ | Testcontainers in cdn, user-management and posts. |
+| Integration tests (real Postgres, Kafka, Redis) | ✅ | Testcontainers in cdn, user-management and posts. The database schema comes from the real Flyway migrations, and Hibernate validates the entities against it. |
 | Architecture tests | ✅ | ArchUnit layering, naming and DI rules in every module. Excellent. |
 | Mutation testing | ✅ | PIT with thresholds. |
 | **Contract tests** | ❌ | The posts ↔ user-management and posts ↔ cdn contracts are untested. Posts' tests mock the Feign clients, so a field rename in user-management would break production while every test stays green. Use Spring Cloud Contract (producer-side stubs) or Pact (consumer-driven), and add contract tests for the Avro events too (Schema Registry compatibility checks in CI). |
@@ -557,13 +569,13 @@ Key properties of the target:
 
 ### Phase 1: Foundations (low effort, high value)
 
-| # | Action | Sections |
-|---|--------|----------|
-| 1 | Add Actuator (liveness and readiness), Micrometer + Prometheus, and Micrometer Tracing (OTel) with `traceId` in logs, to all services | §10 |
-| 2 | Stop logging tokens and emails. Remove `../.env` from git, rotate the credentials, add `.env.example` | §11 S2, S4, S5 |
-| 3 | Unpublish service ports in compose except for local debugging. Add healthchecks and `condition: service_healthy` | §8.1, §16 |
-| 4 | One Postgres role per service. Flyway migrations per service, used by Testcontainers too | §5.1, §5.3 |
-| 5 | Fix the CDN content type, add immutable `Cache-Control` and `ETag`, add the `CONTENT_HASH` unique constraint | §12 |
+| # | Action | Sections | Status |
+|---|--------|----------|--------|
+| 1 | Add Actuator (liveness and readiness), Micrometer + Prometheus, and Micrometer Tracing (OTel) with `traceId` in logs, to all services | §10 | 🟡 Actuator done. Metrics and tracing open |
+| 2 | Stop logging tokens and emails. Remove `../.env` from git, rotate the credentials, add `.env.example` | §11 S2, S4, S5 | ❌ Open |
+| 3 | Unpublish service ports in compose except for local debugging. Add healthchecks and `condition: service_healthy` | §8.1, §16 | 🟡 Service and Postgres healthchecks done. Ports still published. Kafka and Redis healthchecks open |
+| 4 | One Postgres role per service. Flyway migrations per service, used by Testcontainers too | §5.1, §5.3 | 🟡 Flyway done (single shared database kept for now). Per-service roles open |
+| 5 | Fix the CDN content type, add immutable `Cache-Control` and `ETag`, add the `CONTENT_HASH` unique constraint | §12 | 🟡 Content type fixed. Unique constraint done (cdn `V2` migration). Cache headers open |
 
 ### Phase 2: Decoupling & reliability
 

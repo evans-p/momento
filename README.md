@@ -20,14 +20,13 @@ Momento is a social media like app, built in java.
 - enhance UserFollowAvro
 - Think more about notifications: Maybe implement them using WebSockets https://claude.ai/chat/da3efdec-365a-4302-b951-e73f95a0c2a2
 - Add stress testing with Gatling
-- Spring Boot Actuator
 - Spring Modulith
-- flyway
 - pom cleanup
 - Add caching to Repositories
 - Add a batch process to delete image files, whose metadata are not on posts service DB
 - Add Chatting functionality
 - Add tag functionality on Posts
+- Add profiles for local, Docker and prod environments
 
 ## Useful Resources
 - https://medium.com/ing-tech-romania/implementing-a-basic-kafka-producer-and-consumer-using-spring-boot-spring-kafka-and-avro-schema-2b6d06e6c4cf

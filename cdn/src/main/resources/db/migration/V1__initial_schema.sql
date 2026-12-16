@@ -1,6 +1,6 @@
-CREATE SCHEMA CDN;
-
-DROP TABLE IF EXISTS CDN.ASSET;
+-- Initial CDN schema: the state previously created by db/ddl.sql.
+-- The CDN schema itself is created by Flyway (spring.flyway.schemas), which also keeps its history
+-- table (flyway_schema_history) in it.
 
 CREATE TABLE CDN.ASSET (
     ID UUID NOT NULL,
