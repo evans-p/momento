@@ -18,13 +18,36 @@ spring:
 ## Actuator. Management endpoints listen on their own port, which is never published or routed
 ## through the gateway. Readiness keeps its default (readinessState only): Kafka being unavailable
 ## just pauses consumption, it is not a reason to stop routing to or restart the service.
+##
+## Observability (Grafana stack: Prometheus, Tempo, Loki, Grafana; see docs/Documentation.md).
+## Metrics: /actuator/prometheus on the management port, scraped by Prometheus, tagged with the
+## service name. Tracing: Micrometer Tracing over OpenTelemetry; the consumer span continues the
+## producer's trace. Every message is sampled by default (TRACING_SAMPLING_PROBABILITY). Spans are
+## exported only when an OTLP endpoint is set: docker-compose points
+## MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT at Tempo.
 management:
   server:
     port: ${MANAGEMENT_PORT:8081}
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,prometheus
   endpoint:
     health:
       show-details: never
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    # Latency histogram for the Kafka listener (p95/p99 per topic in Grafana).
+    distribution:
+      percentiles-histogram:
+        "[spring.kafka.listener]": true
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+
+## Tomcat thread pool and connection metrics are off by default.
+server:
+  tomcat:
+    mbeanregistry:
+      enabled: true
