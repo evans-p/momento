@@ -1,0 +1,137 @@
+# Golden-signal alerts for the Momento services (docs/Architecture.md §10). They show up in
+# Prometheus (Alerts tab) and in Grafana (Alerting > Alert rules, data source "Prometheus").
+# No Alertmanager is wired up yet, so nothing is sent anywhere.
+groups:
+  - name: momento-services
+    rules:
+      - alert: ServiceDown
+        expr: up{job="momento-services"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.instance }} cannot be scraped"
+          description: "Prometheus has not reached {{ $labels.instance }} for over a minute."
+
+      - alert: High5xxRate
+        expr: |
+          sum by (application) (rate(http_server_requests_seconds_count{status=~"5.."}[5m]))
+            /
+          sum by (application) (rate(http_server_requests_seconds_count[5m]))
+            > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.application }}: more than 5% of requests fail with 5xx"
+          description: "5xx ratio is {{ $value | humanizePercentage }} over the last 5 minutes."
+
+      - alert: HighP99Latency
+        expr: |
+          histogram_quantile(0.99,
+            sum by (application, le) (rate(http_server_requests_seconds_bucket[5m]))
+          ) > 2
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.application }}: p99 latency above 2s"
+          description: "p99 latency is {{ $value | humanizeDuration }}."
+
+      - alert: DatabasePoolSaturated
+        expr: max by (application, pool) (hikaricp_connections_pending) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.application }}: requests are waiting for a database connection"
+          description: "Pool {{ $labels.pool }} has had threads waiting for a connection for 5 minutes."
+
+      - alert: KafkaConsumerLag
+        expr: max by (application, client_id) (kafka_consumer_fetch_manager_records_lag_max) > 1000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.application }}: consumer is falling behind"
+          description: "Max records lag is {{ $value }}."
+
+      - alert: DatabaseConnectionTimeouts
+        expr: sum by (application) (increase(hikaricp_connections_timeout_total[5m])) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.application }}: requests timed out waiting for a database connection"
+          description: "{{ $value }} connection timeouts in the last 5 minutes."
+
+      - alert: TomcatThreadsSaturated
+        expr: |
+          max by (application) (tomcat_threads_busy_threads{name="http-nio-8080"})
+            / max by (application) (tomcat_threads_config_max_threads{name="http-nio-8080"}) > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.application }}: over 90% of Tomcat worker threads are busy"
+
+      - alert: JvmHeapHigh
+        expr: |
+          sum by (application) (jvm_memory_used_bytes{area="heap"})
+            / sum by (application) (jvm_memory_max_bytes{area="heap"}) > 0.9
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.application }}: heap above 90% for 10 minutes"
+
+      - alert: FeignErrorRate
+        expr: |
+          sum by (application, clientName) (rate(http_client_requests_seconds_count{http_status_code!~"2.."}[5m]))
+            / sum by (application, clientName) (rate(http_client_requests_seconds_count[5m])) > 0.1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.application }}: more than 10% of calls to {{ $labels.clientName }} fail"
+
+  - name: infrastructure
+    rules:
+      - alert: PostgresDown
+        expr: pg_up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Postgres is unreachable from the exporter"
+
+      - alert: PostgresConnectionsNearMax
+        expr: sum(pg_stat_database_numbackends) / max(pg_settings_max_connections) > 0.8
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Postgres is using over 80% of max_connections"
+          description: "All service pools share one server: {{ $value | humanizePercentage }} in use."
+
+      - alert: PostgresDeadlocks
+        expr: sum by (datname) (increase(pg_stat_database_deadlocks[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Deadlocks in database {{ $labels.datname }}"
+
+      - alert: RedisDown
+        expr: redis_up == 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Redis is unreachable (user-management keeps working without its cache)"
+
+      - alert: KafkaConsumerGroupLag
+        expr: sum by (consumergroup, topic) (kafka_consumergroup_lag) > 1000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Consumer group {{ $labels.consumergroup }} is {{ $value }} records behind on {{ $labels.topic }}"

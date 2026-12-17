@@ -55,9 +55,12 @@ This document describes the project **as it currently exists in the code**, and 
 ```
 momento/
 ├── pom.xml                  # Parent POM: dependency/plugin management, quality gates
-├── docker-compose.yml       # Local stack: services + Postgres, Kafka, Schema Registry, Redis, SonarQube
-├── .env                     # Postgres admin + per-service database credentials consumed by docker-compose
+├── docker-compose.yml       # Local stack: services + Postgres, Kafka, Schema Registry, Redis, Grafana stack
+├── .env                     # Postgres admin, per-service database credentials, Grafana admin (docker-compose)
 ├── db/init/01-service-databases.sh  # Postgres init: one database + owner role per service (no tables)
+├── db/init/02-monitoring-role.sh    # Postgres init: read-only pg_monitor role for the exporter
+├── observability/           # Grafana stack config: prometheus/ (scrape + alert rules), tempo/, alloy/,
+│                            # grafana/ (provisioned data sources + "Momento services" dashboard)
 ├── pmd-ruleset.xml          # PMD rules (bestpractices, errorprone, multithreading, performance, security)
 ├── spotbugs-exclude.xml     # SpotBugs filter shared by all modules (generated Avro, JPA entities)
 ├── dependency-check-suppressions.xml  # OWASP Dependency-Check suppressions
@@ -172,6 +175,7 @@ graph TD
 | API docs             | springdoc-openapi 3.2 (`-webmvc-api` starter: OpenAPI JSON only, no Swagger UI) |
 | Boilerplate          | Lombok                                                                        |
 | Inter-service HTTP   | Spring Cloud OpenFeign 5.1 (`posts` → `cdn`, `user-management`)               |
+| Observability        | Micrometer 1.18 (Prometheus registry), Micrometer Tracing over OpenTelemetry (`spring-boot-starter-opentelemetry`, OTLP), ECS structured logs; Grafana stack: Prometheus 3.5, Tempo 2.8, Loki 3.5, Grafana Alloy 1.10, Grafana 12.1 |
 | Testing              | JUnit 5, Spring Boot Test, Testcontainers 2.0 (Postgres, Kafka, Redis), ArchUnit, PIT, JaCoCo |
 | Quality              | Spotless (google-java-format), PMD/CPD, SpotBugs, OWASP Dependency-Check, Maven Enforcer, SonarQube (local) |
 | Containers           | Docker (multi-stage builds), docker-compose                                   |
@@ -584,6 +588,8 @@ The posts handler returns **404** for `NoResourceFoundException`. cdn and user-m
 | `CDN_DB_NAME`, `CDN_DB_USER`, `CDN_DB_PASSWORD` | cdn's database, role and password (`cdn` / `cdn_svc`) | `db` init script; `cdn` as `SPRING_DATASOURCE_URL/USERNAME/PASSWORD` |
 | `USER_MANAGEMENT_DB_NAME`, `USER_MANAGEMENT_DB_USER`, `USER_MANAGEMENT_DB_PASSWORD` | user-management's database, role and password | `db` init script; `user-management` |
 | `POSTS_DB_NAME`, `POSTS_DB_USER`, `POSTS_DB_PASSWORD` | posts' database, role and password | `db` init script; `posts` |
+| `GRAFANA_ADMIN_USER`, `GRAFANA_ADMIN_PASSWORD` | Grafana administrator (local development only) | `grafana` |
+| `MONITORING_DB_USER`, `MONITORING_DB_PASSWORD` | Read-only `pg_monitor` role for the Postgres exporter | `db` init script; `postgres-exporter` |
 
 docker-compose passes each service **only its own** three values, mapped to `SPRING_DATASOURCE_URL` (`jdbc:postgresql://db:5432/<SERVICE>_DB_NAME`), `SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD`. The services don't load `.env` themselves. The init script reads the `*_DB_*` values only when the Postgres volume is first initialised: after changing them, recreate it with `docker compose down -v`.
 
@@ -618,7 +624,10 @@ docker-compose passes each service **only its own** three values, mapped to `SPR
 | postgres         | 5432      |
 | redis            | 6379      |
 | kafka            | 9092 (external), 9093 (controller) |
-| sonarqube        | 9000      |
+| grafana          | 3000      |
+| prometheus       | 9090      |
+| tempo, loki, alloy, postgres-exporter, redis-exporter, kafka-exporter | not published (compose network only) |
+| sonarqube        | 9000 (commented out) |
 
 The OpenAPI description comes from springdoc and is served as JSON at `/v3/api-docs` on cdn, user-management and posts (for example `http://localhost:8080/v3/api-docs` for the CDN). The services use the `springdoc-openapi-starter-webmvc-api` starter, so there is no Swagger UI.
 
@@ -643,6 +652,96 @@ What each service's readiness checks:
 | notifications | application state only | Kafka (consumption just pauses) |
 
 From inside the compose network: `docker exec posts wget -qO- http://localhost:8081/actuator/health/readiness`.
+
+`/actuator/prometheus` is exposed on the same management port too (see below).
+
+### Observability (Grafana stack)
+
+docker-compose runs the Grafana stack next to the services. Its configuration lives in `observability/`. Open **Grafana at http://localhost:3000** (user and password from `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` in `.env`), then go to Dashboards → Momento, or use Explore. Three dashboards, linked to each other at the top:
+
+| Dashboard | Shows |
+|-----------|-------|
+| **Momento services** | Golden signals per service: traffic, 5xx ratio, p95/p99 with exemplars, per-endpoint table, Feign, HikariCP summary, Kafka, JVM, logs. |
+| **Momento service internals** | Everything Micrometer exposes from inside the services: Tomcat threads and connections, HikariCP in full, Spring Data repositories and Hibernate, Feign per client, Kafka producer/consumer/listener, cache and Redis client, JVM memory/GC/threads, CPU, file descriptors, executors, startup time, log events, disk. Filter by service at the top. |
+| **Momento infrastructure** | PostgreSQL (connections per database vs `max_connections`, transactions, cache hit ratio, rows, sizes, locks, deadlocks, checkpoints), Redis (clients, memory, commands, hit ratio, keys, latency), Kafka broker side (consumer group lag, produce rate per topic, members, partitions). |
+
+The dashboards are provisioned from `observability/grafana/dashboards/` and are read-only in the UI. To change one, edit it in Grafana, export the JSON ("Save as / Export"), and replace the file.
+
+```mermaid
+graph LR
+    S[cdn · user-management<br/>posts · notifications]
+    S -- "spans, OTLP/HTTP :4318" --> TEMPO[Tempo]
+    PROM[Prometheus :9090] -- "scrape :8081/actuator/prometheus" --> S
+    S -. "ECS JSON on stdout" .-> ALLOY[Alloy] --> LOKI[Loki]
+    TEMPO -- "span metrics, service graph" --> PROM
+    GRAFANA[Grafana :3000] --> PROM & TEMPO & LOKI
+```
+
+| Signal | How it is produced | Where it goes |
+|--------|--------------------|---------------|
+| Metrics (services) | Micrometer with the Prometheus registry (`micrometer-registry-prometheus`). Every series is tagged `application=<spring.application.name>`. See the coverage table below. | Prometheus scrapes `/actuator/prometheus` on each service's management port (`observability/prometheus/prometheus.yml`) every 15 s and keeps 7 days. |
+| Metrics (infrastructure) | `postgres-exporter` (as the read-only `monitoring` role), `redis-exporter`, `kafka-exporter`. | Scraped by Prometheus as jobs `postgres`, `redis`, `kafka`. |
+| Traces | Micrometer Tracing over OpenTelemetry (`spring-boot-starter-opentelemetry`; its OTLP metrics registry is excluded). W3C `traceparent` is propagated through MVC, Feign (`feign-micrometer`, posts) and Kafka (observation enabled on user-management's `KafkaTemplate` and notifications' listener container factory). | OTLP/HTTP to Tempo (`observability/tempo/tempo.yml`, 72 h retention). Tempo generates span metrics and the service graph and writes them to Prometheus. |
+| Logs | Spring Boot structured logging, ECS format (`LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs`, set by compose), with `traceId` and `spanId` in each line. | Grafana Alloy reads every container's output of this compose project through the Docker socket and pushes it to Loki (`observability/alloy/config.alloy`). Labels: `service` (compose service), `application`, `level`. `trace_id` and `span_id` are structured metadata. |
+
+Correlation in Grafana (provisioned data sources, `observability/grafana/provisioning/`):
+- **Metrics → traces:** the latency panels show exemplars; clicking one opens the trace in Tempo.
+- **Traces → logs:** on a span, "Logs for this span" queries Loki by `application` and `trace_id`.
+- **Logs → traces:** a log line's `trace_id` has a "View trace" link to Tempo.
+- **Traces → metrics:** request rate and p99 of the span's service.
+
+Metrics coverage (Prometheus names):
+
+| Area | Metrics | Source / what turns it on |
+|------|---------|---------------------------|
+| HTTP server | `http_server_requests_seconds_*` (rate, status, exception, latency histogram) | Spring MVC observation; histogram via `percentiles-histogram.http.server.requests` |
+| Tomcat | `tomcat_threads_*` (busy, current, max), `tomcat_connections_*`, `tomcat_global_*` (bytes, errors), `tomcat_sessions_*` | `server.tomcat.mbeanregistry.enabled=true` |
+| Connection pool | `hikaricp_connections` (total), `_active`, `_idle`, `_pending`, `_min`, `_max`, `_timeout_total`, `_acquire_seconds`, `_usage_seconds`, `_creation_seconds` (histograms) | HikariCP metrics tracker, automatic; histograms via `percentiles-histogram.hikaricp.connections` |
+| JDBC | `jdbc_connections_*` | automatic |
+| Repositories | `spring_data_repository_invocations_seconds_*` by repository, method, state | automatic; histogram enabled |
+| Hibernate | `hibernate_query_executions_*`, `hibernate_statements_total`, `hibernate_entities_{loads,fetches,inserts,updates,deletes}_total`, `hibernate_transactions_total`, `hibernate_sessions_*`, `hibernate_flushes_total`, `hibernate_optimistic_failures_total`, … | `hibernate-micrometer` + `spring.jpa.properties.hibernate.generate_statistics=true` (the per-session statistics log line is silenced) |
+| Feign (posts) | `http_client_requests_seconds_*` by `clientName`, `http_status_code` | `feign-micrometer`; histogram enabled |
+| Kafka | `kafka_producer_*`, `kafka_consumer_*` (incl. `records_lag_max`), `spring_kafka_template_seconds_*`, `spring_kafka_listener_seconds_*` | `MicrometerProducerListener` / `MicrometerConsumerListener` on the custom factories, observation on template and listener; histograms enabled |
+| Cache (user-management) | `cache_gets_total{result=hit/miss}`, `cache_puts_total`, `cache_evictions_total`, … for `userCache` | `spring.cache.redis.enable-statistics=true` + `spring.cache.cache-names=userCache` |
+| Redis client | `lettuce_seconds_*` by command | Lettuce observation; histogram enabled |
+| JVM / process | `jvm_memory_*`, `jvm_gc_*`, `jvm_threads_*`, `jvm_classes_*`, `jvm_buffer_*`, `process_cpu_usage`, `system_*`, `process_files_*`, `process_uptime_seconds`, `executor_*`, `application_{started,ready}_time_seconds`, `logback_events_total`, `disk_*` | automatic |
+| PostgreSQL server | `pg_up`, `pg_stat_database_*` (backends, commits, rollbacks, blocks hit/read, tuples, deadlocks, temp files), `pg_stat_activity_count`, `pg_database_size_bytes`, `pg_locks_count`, `pg_settings_*`, `pg_stat_bgwriter_*` | `postgres-exporter` |
+| Redis server | `redis_up`, `redis_connected_clients`, `redis_memory_*`, `redis_commands_*`, `redis_keyspace_{hits,misses}_total`, `redis_db_keys`, … | `redis-exporter` |
+| Kafka broker | `kafka_brokers`, `kafka_topic_partition_*`, `kafka_consumergroup_lag`, `kafka_consumergroup_current_offset`, `kafka_consumergroup_members` | `kafka-exporter` |
+| Traces as metrics | `traces_spanmetrics_*`, `traces_service_graph_*` | Tempo metrics generator |
+
+Not covered yet: business metrics (uploads and bytes served by the CDN, posts and likes created, follows) need custom meters in code; container-level CPU/memory (cAdvisor) does not work on Docker Desktop for Windows; Schema Registry and the Kafka broker's own JVM need JMX exporters.
+
+Monitoring role: `postgres-exporter` connects as `MONITORING_DB_USER` (default `monitoring`), created by `db/init/02-monitoring-role.sh` with the built-in `pg_monitor` role: it reads statistics, never table data. On a Postgres volume created before this script existed, create it once by hand (or run `docker compose down -v`):
+
+```bash
+docker exec -it db psql -U postgres -d postgres \
+  -c "CREATE ROLE monitoring WITH LOGIN PASSWORD 'monitoring_password'" \
+  -c "GRANT pg_monitor TO monitoring" -c "GRANT CONNECT ON DATABASE postgres TO monitoring"
+```
+
+Alert rules (`observability/prometheus/alert-rules.yml`), evaluated by Prometheus and visible in Prometheus and Grafana, but not routed to anyone yet:
+
+| Group | Rules |
+|-------|-------|
+| Services | `ServiceDown`, `High5xxRate` (> 5 % for 5 min), `HighP99Latency` (> 2 s for 10 min), `DatabasePoolSaturated` (Hikari pending > 0 for 5 min), `DatabaseConnectionTimeouts` (any in 5 min), `TomcatThreadsSaturated` (> 90 % busy for 5 min), `JvmHeapHigh` (> 90 % for 10 min), `FeignErrorRate` (> 10 % for 5 min), `KafkaConsumerLag` (client side, > 1000 for 10 min) |
+| Infrastructure | `PostgresDown`, `PostgresConnectionsNearMax` (> 80 % of `max_connections`), `PostgresDeadlocks`, `RedisDown`, `KafkaConsumerGroupLag` (broker side, > 1000 for 10 min) |
+
+Settings:
+
+| Setting | Where | Default |
+|---------|-------|---------|
+| `management.endpoints.web.exposure.include` | every service | `health,info,prometheus` |
+| `management.metrics.tags.application` | every service | `${spring.application.name}` |
+| `management.metrics.distribution.percentiles-histogram.*` | per service | `true` for `http.server.requests`, `hikaricp.connections`, `spring.data.repository.invocations`; plus `http.client.requests` (posts), `spring.kafka.template` and `lettuce` (user-management), `spring.kafka.listener` (notifications) |
+| `server.tomcat.mbeanregistry.enabled` | every service | `true` |
+| `spring.jpa.properties.hibernate.generate_statistics` | cdn, user-management, posts | `true` |
+| `spring.cache.redis.enable-statistics`, `spring.cache.cache-names` | user-management | `true`, `userCache` |
+| `management.tracing.sampling.probability` | every service | `${TRACING_SAMPLING_PROBABILITY:1.0}` (every request) |
+| `MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT` | compose env | `http://tempo:4318/v1/traces`. Without it (local runs, tests) spans are created and logged but not exported. |
+| `LOGGING_STRUCTURED_FORMAT_CONSOLE` | compose env | `ecs`. Without it logs are plain text, still with the trace and span ids. |
+
+Service names: `momento-cdn` (renamed from `momentoCDN` for consistency), `momento-user-management`, `momento-posts`, `momento-notifications`. They appear as `application` on metrics and logs and as `service.name` on traces.
 
 ---
 
@@ -683,6 +782,8 @@ docker compose up --build
 - On first start, Postgres runs `db/init/01-service-databases.sh`, which creates one empty database and one owner role per service. `db` has a `pg_isready` healthcheck over TCP, which passes only after that script has finished, and cdn, user-management and posts wait for it (`condition: service_healthy`). Each service then runs its Flyway migrations in its own database.
 - To start from a clean database, run `docker compose down -v`. You **must** do this once if your local Postgres volume predates database-per-service (it was created by the old `db/ddl.sql`, or by the single shared `db` database). Init scripts only run on an empty volume, so the service databases and roles wouldn't exist, and the services would fail to connect.
 
+- The Grafana stack (Prometheus, Tempo, Loki, Alloy, Grafana) and the Postgres, Redis and Kafka exporters start with everything else. Grafana is at http://localhost:3000 and Prometheus at http://localhost:9090. Their data is kept in named volumes (`prometheus-data`, `tempo-data`, `loki-data`, `grafana-data`), which `docker compose down -v` also removes. Alloy mounts the Docker socket read-only to read the containers' logs. To run without it: `docker compose up --build cdn user-management notifications posts` starts only the services and their dependencies.
+
 ### Run a service locally (outside Docker)
 
 The services expect the Docker hostnames `kafka`, `schema-registry` and `redis`. Either override them, for example:
@@ -703,17 +804,17 @@ or add those hostnames to your hosts file. For the CDN, create the storage direc
 
 | Module          | Test classes                                                                                          | Tests run (incl. parameterized and ArchUnit) |
 |-----------------|-------------------------------------------------------------------------------------------------------|---------------|
-| cdn             | `TestCDNController`, `TestAssetService`, `TestAssetMetadataService`, `TestAssetRepository`, `TestAsset`, `TestFileValidator`, `TestFileNameValidator`, `TestFileContentTypes`, `TestExceptions`, `TestGlobalExceptionHandler`, `TestActuatorEndpoints`, `ArchitectureTest` | 144 |
-| user-management | `TestUserManagementController(Unit)`, `TestUserManagementService(Unit)`, `TestJwtService`, `TestJwtServiceClaims`, `TestFollowProducerService`, `TestUserProfileRepository`, `TestModels`, exception and validator tests, `TestActuatorEndpoints`, `ArchitectureTest` | 198 |
+| cdn             | `TestCDNController`, `TestAssetService`, `TestAssetMetadataService`, `TestAssetRepository`, `TestAsset`, `TestFileValidator`, `TestFileNameValidator`, `TestFileContentTypes`, `TestExceptions`, `TestGlobalExceptionHandler`, `TestActuatorEndpoints`, `ArchitectureTest` | 145 |
+| user-management | `TestUserManagementController(Unit)`, `TestUserManagementService(Unit)`, `TestJwtService`, `TestJwtServiceClaims`, `TestFollowProducerService`, `TestUserProfileRepository`, `TestModels`, exception and validator tests, `TestActuatorEndpoints`, `ArchitectureTest` | 199 |
 | notifications   | `TestFollowConsumerService`, `ArchitectureTest`                                                       | 48 |
-| posts           | `TestPostController`, `TestPostManagementService` (Testcontainers Postgres; the Feign clients are `@MockitoBean`s), `TestModels`, `TestValidators`, `TestValidatorsWithMockedContext`, `TestRemoteServiceErrorDecoder`, `TestGlobalExceptionHandler`, `TestActuatorEndpoints`, `ArchitectureTest` | 136 |
+| posts           | `TestPostController`, `TestPostManagementService` (Testcontainers Postgres; the Feign clients are `@MockitoBean`s), `TestModels`, `TestValidators`, `TestValidatorsWithMockedContext`, `TestRemoteServiceErrorDecoder`, `TestGlobalExceptionHandler`, `TestActuatorEndpoints`, `ArchitectureTest` | 137 |
 
 - **Integration tests** extend `AbstractIntegrationTest`, which starts Testcontainers once per JVM:
   - **cdn, posts:** Postgres 14.
   - **user-management:** Postgres 14, Kafka (KRaft), Schema Registry and Redis on a shared network.
   - The Postgres container starts **empty**. The service's own Flyway migrations create the schema when the Spring context starts, and Hibernate validates the entities against it. There is no test-only DDL to keep in sync.
   - Properties are wired in with `@DynamicPropertySource`. Tables are cleaned before and after each test.
-- **Actuator tests** (`TestActuatorEndpoints`) check the liveness, readiness and info endpoints on the management port.
+- **Actuator tests** (`TestActuatorEndpoints`) check the liveness, readiness, info and Prometheus endpoints on the management port, including that metrics carry the `application` tag. Spring Boot tests switch metrics export off by default, so that test turns the Prometheus registry back on (`management.prometheus.metrics.export.enabled=true`). No OTLP endpoint is configured in tests, so no spans are exported.
 - **Test data:** sample PNG/JPEG images (cdn) and sample JWTs from Google, Facebook, LinkedIn and Keycloak (user-management, `src/test/resources/util/`).
 - **ArchUnit** (`ArchitectureTest`) enforces:
   - Strict layering: Controller → Service → Repository.
@@ -784,7 +885,7 @@ Open TODOs listed in the README:
 - Add chat and post tags.
 - Add profiles for local, Docker and production environments.
 
-Done since the README list was started: Spring Boot Actuator health probes, Flyway migrations per service, and database per service (one database and role per service on one Postgres server).
+Done since the README list was started: Spring Boot Actuator health probes, Flyway migrations per service, database per service (one database and role per service on one Postgres server), and observability on the Grafana stack (metrics, distributed tracing, centralized logs, a dashboard and alert rules; see [Observability](#observability-grafana-stack)).
 
 > Note: the README mentions **Protocol Buffers** for serialization, but the implementation uses **Avro** with Confluent Schema Registry.
 
@@ -816,7 +917,16 @@ I found these while reviewing the code. They are recorded here as reference for 
 12. The CDN volume in `../docker-compose.yml` uses a Windows host path (`C:/var/cdn/storage`).
 13. The service databases share one Postgres **server**. Data and credentials are isolated, but an outage, restart or upgrade of that server affects all services at once, and they share its CPU, memory, I/O and `max_connections`. This is a deliberate trade-off for now; any service can be moved to its own server with only a URL and credentials change (see `Architecture.md` §5.1).
 
+### Observability
+
+14. **Sensitive data now reaches Loki.** User-management logs the email, and the full raw token when it can't decode it (`Architecture.md` §11 S4, S5). With centralized logging these lines are kept in Loki for its whole retention period and are searchable by anyone with Grafana access. Remove or mask them.
+15. **Alerts are not routed.** The Prometheus alert rules fire, but there is no Alertmanager or Grafana contact point, so nobody is notified.
+16. **Every request is traced** (`TRACING_SAMPLING_PROBABILITY=1.0`). Fine for local development; lower it once there is real traffic.
+17. **Alloy needs the Docker socket** (mounted read-only) to discover containers and read their logs. Acceptable locally; in Kubernetes use Alloy's Kubernetes discovery instead.
+
 ### Resolved since the previous review
+
+- **No metrics, tracing or centralized logs.** Every service exposes Prometheus metrics, exports traces to Tempo and writes ECS JSON logs that Alloy ships to Loki, all correlated by trace id in Grafana, with a dashboard and alert rules ([Observability](#observability-grafana-stack)).
 
 - **CDN served JPEGs as `image/png`.** `FileContentTypes.getContentType` now strips the dot from the extension, so the content type matches.
 - **Shared init script and copied test DDL.** `db/ddl.sql` and the `src/test/resources/sql/ddl.sql` copies have been replaced by per-service Flyway migrations, which the tests run too.

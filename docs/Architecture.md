@@ -48,7 +48,7 @@ The main gaps are those typical of a system that was designed as microservices b
 | 1 | **Coupling** | Posts calls user-management synchronously on **every write**, only to turn a token into a user id. | Posts can't accept writes while user-management is down. Latency adds up across calls. |
 | 2 | **Data consistency** | User-management writes the follow to the database and sends a Kafka event in the same method, with no outbox. Unfollows publish no event at all. | Events can be lost, or published for changes that were rolled back. Consumers can't stay in sync. |
 | 3 | **Data ownership** | ✅ Largely resolved: each service has its own database and owner role, can connect to its own database only, and migrates it with Flyway. What remains shared is the Postgres **server**. | An outage, restart or upgrade of that server affects every service, and they compete for its CPU, memory, I/O and connections. |
-| 4 | **Observability** | Health probes are in place (Actuator), but there are no metrics, tracing or correlation ids. | The system can't be debugged once requests cross services, and there are no signals to alert on. |
+| 4 | **Observability** | ✅ Largely resolved: health probes, Prometheus metrics, distributed tracing (OpenTelemetry → Tempo) and structured logs in Loki, correlated by trace id, with a Grafana dashboard and alert rules. What remains: alerts are not routed anywhere (no Alertmanager), and logs still contain tokens and emails (§11 S4, S5). | Alerts are only visible in Grafana and Prometheus. Sensitive data now reaches a central log store. |
 | 5 | **Media** | The "CDN" stores files on a local disk and serves them through Spring MVC with no cache headers. Posts proxies every upload through itself. | The CDN can't scale horizontally and carries load a real CDN should take. Every upload transfers the bytes twice. |
 | 6 | **Edge trust** | Every service publishes its port directly, and there is no plan for how identity travels from the gateway to the services. | Gateway authentication can be bypassed. |
 | 7 | **Messaging robustness** | No dead-letter topic, no event ids, a date-only event timestamp, auto-created topics and replication factor 1. | Bad messages block or vanish. Consumers can't deduplicate. |
@@ -56,7 +56,7 @@ The main gaps are those typical of a system that was designed as microservices b
 None of these require a redesign. Sections 4–18 analyse each area and section 20 orders the fixes. The highest-value steps are:
 1. Propagate identity from the gateway (this removes gap 1).
 2. Add a transactional outbox (gap 2).
-3. Add Micrometer metrics and tracing (gap 4). Actuator health probes are done.
+3. ✅ Done: Micrometer metrics, tracing and centralized logs on the Grafana stack (gap 4).
 4. ✅ Done: database per service, with per-service credentials and Flyway migrations (gap 3).
 
 ---
@@ -133,9 +133,9 @@ Legend: ✅ follows the practice · 🟡 partially · ❌ missing or contrary.
 | Retries / circuit breakers / bulkheads | ❌ | None (§9). |
 | Graceful degradation | 🟡 | Redis errors are tolerated. Posts reads work while user-management is down. Writes don't. |
 | Health checks / readiness | ✅ | Actuator liveness and readiness on a separate management port, used by compose healthchecks (§10). |
-| Metrics | ❌ | None. |
-| Distributed tracing / correlation id | ❌ | None. |
-| Structured, PII-safe logging | ❌ | Plain text. The email is logged, and user-management logs the full raw token when it can't decode it (§11). |
+| Metrics | ✅ | Micrometer + Prometheus (`/actuator/prometheus` on the management port), scraped by Prometheus. Grafana dashboard and Prometheus alert rules (§10). |
+| Distributed tracing / correlation id | ✅ | Micrometer Tracing over OpenTelemetry, exported to Tempo. W3C `traceparent` propagates through MVC, Feign and Kafka (§10). |
+| Structured, PII-safe logging | 🟡 | Structured (ECS JSON) with `traceId`/`spanId`, collected into Loki. Not PII-safe yet: the email is logged, and user-management logs the full raw token when it can't decode it (§11). |
 | Edge gateway | 🟡 | Planned. Services are currently exposed directly (§8). |
 | Zero-trust between services | ❌ | No network isolation, no service identity (§11). |
 | Stateless services | 🟡 | All are stateless except cdn, which writes to local disk (§12). |
@@ -386,16 +386,38 @@ Recommendations:
 
 ## 10. Observability
 
-Health probes are in place. Everything else is still missing: beyond health there are only plain log lines. This is the biggest operational gap, and the cheapest to close.
+Implemented on the Grafana stack: Prometheus for metrics, Tempo for traces, Loki for logs (collected by Grafana Alloy) and Grafana to view and correlate them. Every service is instrumented the same way, and docker-compose runs the whole stack (configuration in `observability/`, details in Documentation.md §10, "Observability"). What remains is listed at the end of this section.
 
-| Pillar | Recommendation |
+```mermaid
+graph LR
+    subgraph Services
+        S[cdn · user-management<br/>posts · notifications]
+    end
+    S -- "OTLP/HTTP spans" --> TEMPO[Tempo]
+    PROM[Prometheus] -- "scrape /actuator/prometheus<br/>(management port 8081)" --> S
+    S -. "ECS JSON on stdout" .-> ALLOY[Alloy<br/>docker logs]
+    ALLOY --> LOKI[Loki]
+    TEMPO -- "span metrics, service graph<br/>(remote write)" --> PROM
+    GRAFANA[Grafana :3000] --> PROM
+    GRAFANA --> TEMPO
+    GRAFANA --> LOKI
+```
+
+| Pillar | Status |
 |--------|----------------|
 | **Health** | ✅ Done. Every service runs Actuator on a separate management port (8081, not published) with `/actuator/health/liveness` and `/actuator/health/readiness`. Readiness includes only what the service can't work without: the database everywhere, plus the storage volume in cdn. Redis, Kafka and downstream services are left out on purpose. Compose healthchecks use readiness. Reuse the same endpoints for Kubernetes probes. |
-| **Metrics** | Micrometer + Prometheus registry (`/actuator/prometheus`). Key signals: HTTP RED metrics per endpoint, Hikari pool usage, Feign client latency and errors, Kafka consumer lag, cache hit ratio, and CDN bytes served. |
-| **Tracing** | Micrometer Tracing + OpenTelemetry exporter (to Tempo, Jaeger or Zipkin). The W3C `traceparent` header propagates automatically through MVC, Feign and Kafka (enable observation on `KafkaTemplate` and listener containers). |
-| **Correlation in logs** | Include `traceId` and `spanId` in the log pattern. Spring Boot 4 does this automatically once tracing is present. |
-| **Structured logs** | Spring Boot's built-in structured logging (`logging.structured.format.console=ecs` or `logstash`), shipped to Loki or ELK. |
-| **Dashboards & alerts** | A golden-signals dashboard per service. Alerts on 5xx rate, p99 latency, consumer lag, DLT growth and connection pool saturation. |
+| **Metrics** | ✅ Done. Micrometer + Prometheus registry; `/actuator/prometheus` on the management port, scraped by Prometheus. Every series carries an `application` tag (the service name), and HTTP server latency is a histogram, so p95/p99 aggregate correctly across instances. Covered: HTTP RED per endpoint, Tomcat threads and connections, the full HikariCP pool (states, timeouts, acquire/usage/creation time), Spring Data repository calls, Hibernate statistics, Feign per client, Kafka producer, consumer and listener (the custom Kafka factories register the client metrics explicitly, since Boot only instruments its own), cache hit ratio, Redis client, JVM and process. Infrastructure through exporters: PostgreSQL (as a read-only `pg_monitor` role), Redis and Kafka (broker-side consumer group lag). Not yet: business metrics such as CDN bytes served (custom meters). |
+| **Tracing** | ✅ Done. Micrometer Tracing over OpenTelemetry (`spring-boot-starter-opentelemetry`), spans exported over OTLP to Tempo. W3C `traceparent` propagates through MVC, Feign (`feign-micrometer`) and Kafka (observation enabled on the `KafkaTemplate` and the listener container factory), so a follow request and the notification it triggers are one trace. Every request is sampled by default (`TRACING_SAMPLING_PROBABILITY`). Tempo also generates span metrics and the service graph. |
+| **Correlation in logs** | ✅ Done. Every log line carries `traceId` and `spanId`. In Grafana, a log line links to its trace, a span links to its logs, and the latency panels carry exemplars that open the trace of a slow request. |
+| **Structured logs** | ✅ Done in docker-compose: `LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs`, so every service writes one ECS JSON document per line. Grafana Alloy reads every container's output through the Docker API and ships it to Loki, labelled by `service` (compose name), `application` and `level`, with the trace and span ids as structured metadata. Startup failures and the infrastructure containers' logs are captured too. Locally (outside compose) logs stay plain text. |
+| **Dashboards & alerts** | ✅ Dashboards: "Momento services" (golden signals), "Momento service internals" (everything Micrometer exposes, per service) and "Momento infrastructure" (Postgres, Redis, Kafka). 🟡 Alerts: 14 Prometheus rules (service down, 5xx ratio, p99 latency, pool saturation and connection timeouts, Tomcat threads, heap, Feign errors, consumer lag, Postgres down / connections / deadlocks, Redis down), visible in Prometheus and Grafana but **not routed** anywhere (no Alertmanager or contact point yet). DLT growth waits for a dead-letter topic (§7.3). |
+
+Remaining work:
+- Route alerts (Alertmanager or Grafana contact points), and add SLOs per endpoint.
+- Remove tokens and emails from the logs before they spread further (§11 S4, S5): Loki now keeps them for its retention period.
+- Lower `TRACING_SAMPLING_PROBABILITY` (or sample in a collector, tail-based) once traffic is real.
+- In Kubernetes, replace Alloy's Docker discovery with its Kubernetes discovery, or put an OpenTelemetry Collector between the services and the backends.
+- Add database spans (`datasource-micrometer`) if query-level timing is needed; today a trace shows the HTTP, Feign and Kafka hops, not the individual SQL statements.
 
 ---
 
@@ -486,6 +508,7 @@ The service called "cdn" is really a **media service**: it stores image files an
 | CI pipeline | ✅ | Strong gates, and all of them pass (Spotless, PMD, CPD, SpotBugs, Enforcer). Add an image build and scan stage, and a contract-test stage. |
 | Deployment target | Planned: Kubernetes | Deployments with ≥ 2 replicas for stateless services, `PodDisruptionBudget`, resource requests and limits, HPA on CPU or request rate, and readiness and liveness probes. The CDN can only scale once it uses object storage. |
 | Database migrations at deploy time | ✅ | Flyway on startup per service (§5.3). Move long-running migrations to a pre-deploy job when they appear. |
+| Monitoring stack | ✅ (local) | docker-compose runs Prometheus, Tempo, Loki, Alloy and Grafana with provisioned data sources, dashboard and alert rules (§10). For a deployed environment, run the same stack (or Grafana Cloud) with Kubernetes discovery, persistent storage sized for retention, and routed alerts. |
 
 ---
 
@@ -578,7 +601,7 @@ Key properties of the target:
 
 | # | Action | Sections | Status |
 |---|--------|----------|--------|
-| 1 | Add Actuator (liveness and readiness), Micrometer + Prometheus, and Micrometer Tracing (OTel) with `traceId` in logs, to all services | §10 | 🟡 Actuator done. Metrics and tracing open |
+| 1 | Add Actuator (liveness and readiness), Micrometer + Prometheus, and Micrometer Tracing (OTel) with `traceId` in logs, to all services | §10 | ✅ Done: Actuator, Prometheus metrics, OTel tracing to Tempo, ECS logs to Loki, Grafana dashboard and alert rules |
 | 2 | Stop logging tokens and emails. Remove `../.env` from git, rotate the credentials, add `.env.example` | §11 S2, S4, S5 | ❌ Open |
 | 3 | Unpublish service ports in compose except for local debugging. Add healthchecks and `condition: service_healthy` | §8.1, §16 | 🟡 Service and Postgres healthchecks done. Ports still published. Kafka and Redis healthchecks open |
 | 4 | One Postgres role per service. Flyway migrations per service, used by Testcontainers too | §5.1, §5.3 | ✅ Done: database and owner role per service on one Postgres server, Flyway per service. Optional: separate migration/runtime roles |

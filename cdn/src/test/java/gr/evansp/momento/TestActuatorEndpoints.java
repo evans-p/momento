@@ -11,10 +11,15 @@ import org.springframework.web.client.RestClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
-/** Integration tests for the Actuator health probes and info endpoint. */
+/** Integration tests for the Actuator health probes, info and Prometheus endpoints. */
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-    properties = {"management.server.port=0", "management.endpoint.health.show-components=always"})
+    properties = {
+      "management.server.port=0",
+      "management.endpoint.health.show-components=always",
+      // Spring Boot tests switch metrics export off by default.
+      "management.prometheus.metrics.export.enabled=true"
+    })
 class TestActuatorEndpoints extends AbstractIntegrationTest {
 
   private static final JsonMapper MAPPER = JsonMapper.builder().build();
@@ -24,6 +29,9 @@ class TestActuatorEndpoints extends AbstractIntegrationTest {
 
   @Value("${local.management.port}")
   private int managementPort;
+
+  @Value("${spring.application.name}")
+  private String applicationName;
 
   @Test
   void testLiveness_up() {
@@ -53,6 +61,18 @@ class TestActuatorEndpoints extends AbstractIntegrationTest {
     ResponseEntity<String> response = get(serverPort, "/actuator/health");
 
     assertTrue(response.getStatusCode().is4xxClientError());
+  }
+
+  @Test
+  void testPrometheus_exposedAndTaggedWithServiceName() {
+    ResponseEntity<String> response = get(managementPort, "/actuator/prometheus");
+
+    assertEquals(200, response.getStatusCode().value());
+    assertTrue(
+        response
+            .getBody()
+            .contains("jvm_memory_used_bytes{application=\"" + applicationName + "\""),
+        "metrics must carry the service name as the application tag");
   }
 
   private JsonNode getOk(String path) {
