@@ -1,0 +1,10 @@
+# Loads the dashboards in observability/grafana/dashboards into the "Momento" folder.
+apiVersion: 1
+
+providers:
+  - name: momento
+    folder: Momento
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards

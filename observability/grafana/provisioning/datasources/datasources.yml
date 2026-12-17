@@ -1,0 +1,63 @@
+# Grafana data sources, cross-linked so you can move between the three signals:
+#   metrics -> traces: exemplars on the Prometheus latency histograms open the trace in Tempo;
+#   traces  -> logs:   "Logs for this span" in Tempo queries Loki by trace id;
+#   logs    -> traces: the trace_id of a log line opens the trace in Tempo.
+#
+# Grafana expands environment variables in provisioning files, so every literal $ is written $$.
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    jsonData:
+      httpMethod: POST
+      exemplarTraceIdDestinations:
+        - name: trace_id
+          datasourceUid: tempo
+
+  - name: Tempo
+    uid: tempo
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+    jsonData:
+      serviceMap:
+        datasourceUid: prometheus
+      nodeGraph:
+        enabled: true
+      tracesToLogsV2:
+        datasourceUid: loki
+        spanStartTimeShift: -5m
+        spanEndTimeShift: 5m
+        customQuery: true
+        query: '{application="$${__span.tags["service.name"]}"} | trace_id = "$${__span.traceId}"'
+      tracesToMetrics:
+        datasourceUid: prometheus
+        spanStartTimeShift: -5m
+        spanEndTimeShift: 5m
+        tags:
+          - key: service.name
+            value: application
+        queries:
+          - name: Request rate
+            query: sum(rate(http_server_requests_seconds_count{$$__tags}[5m]))
+          - name: p99 latency
+            query: histogram_quantile(0.99, sum by (le) (rate(http_server_requests_seconds_bucket{$$__tags}[5m])))
+
+  - name: Loki
+    uid: loki
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    jsonData:
+      derivedFields:
+        - name: TraceID
+          matcherType: label
+          matcherRegex: trace_id
+          url: '$${__value.raw}'
+          datasourceUid: tempo
+          urlDisplayLabel: View trace

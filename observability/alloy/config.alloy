@@ -1,0 +1,71 @@
+// Grafana Alloy: ships the stdout/stderr of every container in this compose project to Loki.
+//
+// Reading container output (instead of having each service push its logs) keeps the services free
+// of any logging agent, and also captures what is logged before Spring has started, such as a
+// failed Flyway migration, plus the logs of Postgres, Kafka and the rest of the stack.
+
+discovery.docker "compose" {
+  host = "unix:///var/run/docker.sock"
+
+  // Only this compose project's containers, not everything else running on the machine.
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project=" + sys.env("COMPOSE_PROJECT")]
+  }
+}
+
+discovery.relabel "compose" {
+  targets = []
+
+  // service: the compose service name (cdn, posts, db, kafka, ...).
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "compose" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.compose.targets
+  relabel_rules = discovery.relabel.compose.rules
+  forward_to    = [loki.process.spring.receiver]
+}
+
+// The Spring services log one ECS JSON document per line (LOGGING_STRUCTURED_FORMAT_CONSOLE=ecs in
+// docker-compose.yml). Lines that are not JSON (the other containers) pass through unchanged.
+loki.process "spring" {
+  stage.json {
+    expressions = {
+      application = "service.name",
+      level       = "log.level",
+      trace_id    = "traceId",
+      span_id     = "spanId",
+    }
+  }
+
+  // Low-cardinality values become labels: application matches the "application" tag on the
+  // metrics and the service name on the traces.
+  stage.labels {
+    values = {
+      application = "",
+      level       = "",
+    }
+  }
+
+  // Trace and span ids are per request, so they go in structured metadata (not labels). Grafana
+  // links log lines to Tempo through trace_id.
+  stage.structured_metadata {
+    values = {
+      trace_id = "",
+      span_id  = "",
+    }
+  }
+
+  forward_to = [loki.write.default.receiver]
+}
+
+loki.write "default" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

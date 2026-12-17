@@ -7,6 +7,13 @@ x-actuator-healthcheck: &actuator-healthcheck
   retries: 5
   start_period: 60s
 
+# Observability settings shared by the Spring services (see observability/ and docs/Documentation.md):
+# JSON (ECS) logs on stdout, collected by Alloy into Loki, and spans exported to Tempo over OTLP.
+# Prometheus scrapes the metrics from the management port, so they need no setting here.
+x-observability-env: &observability-env
+  LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+  MANAGEMENT_OPENTELEMETRY_TRACING_EXPORT_OTLP_ENDPOINT: http://tempo:4318/v1/traces
+
 services:
 
   cdn:
@@ -15,10 +22,11 @@ services:
       dockerfile: cdn/Dockerfile
     container_name: cdn
     environment:
+      <<: *observability-env
       # Database per service: this service's own database and role only (see db/init).
-      - SPRING_DATASOURCE_URL=jdbc:postgresql://db:5432/${CDN_DB_NAME}
-      - SPRING_DATASOURCE_USERNAME=${CDN_DB_USER}
-      - SPRING_DATASOURCE_PASSWORD=${CDN_DB_PASSWORD}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${CDN_DB_NAME}
+      SPRING_DATASOURCE_USERNAME: ${CDN_DB_USER}
+      SPRING_DATASOURCE_PASSWORD: ${CDN_DB_PASSWORD}
     ports:
       - "8080:8080"
     volumes:
@@ -33,6 +41,8 @@ services:
       context: .
       dockerfile: notifications/Dockerfile
     container_name: notifications
+    environment:
+      <<: *observability-env
     ports:
       - "8083:8080"
     depends_on:
@@ -46,10 +56,11 @@ services:
       dockerfile: user-management/Dockerfile
     container_name: user-management
     environment:
+      <<: *observability-env
       # Database per service: this service's own database and role only (see db/init).
-      - SPRING_DATASOURCE_URL=jdbc:postgresql://db:5432/${USER_MANAGEMENT_DB_NAME}
-      - SPRING_DATASOURCE_USERNAME=${USER_MANAGEMENT_DB_USER}
-      - SPRING_DATASOURCE_PASSWORD=${USER_MANAGEMENT_DB_PASSWORD}
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${USER_MANAGEMENT_DB_NAME}
+      SPRING_DATASOURCE_USERNAME: ${USER_MANAGEMENT_DB_USER}
+      SPRING_DATASOURCE_PASSWORD: ${USER_MANAGEMENT_DB_PASSWORD}
     ports:
       - "8082:8080"
     depends_on:
@@ -69,12 +80,13 @@ services:
       dockerfile: posts/Dockerfile
     container_name: posts
     environment:
+      <<: *observability-env
       # Database per service: this service's own database and role only (see db/init).
-      - SPRING_DATASOURCE_URL=jdbc:postgresql://db:5432/${POSTS_DB_NAME}
-      - SPRING_DATASOURCE_USERNAME=${POSTS_DB_USER}
-      - SPRING_DATASOURCE_PASSWORD=${POSTS_DB_PASSWORD}
-      - USER_MANAGEMENT_URL=http://user-management:8080
-      - CDN_URL=http://cdn:8080
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${POSTS_DB_NAME}
+      SPRING_DATASOURCE_USERNAME: ${POSTS_DB_USER}
+      SPRING_DATASOURCE_PASSWORD: ${POSTS_DB_PASSWORD}
+      USER_MANAGEMENT_URL: http://user-management:8080
+      CDN_URL: http://cdn:8080
     ports:
       - "8084:8080"
     depends_on:
@@ -106,6 +118,8 @@ services:
       POSTS_DB_NAME: ${POSTS_DB_NAME}
       POSTS_DB_USER: ${POSTS_DB_USER}
       POSTS_DB_PASSWORD: ${POSTS_DB_PASSWORD}
+      MONITORING_DB_USER: ${MONITORING_DB_USER}
+      MONITORING_DB_PASSWORD: ${MONITORING_DB_PASSWORD}
     volumes:
       - ./db/init:/docker-entrypoint-initdb.d:ro
     ports:
@@ -197,6 +211,113 @@ services:
     ports:
       - "6379:6379"
 
+  # ---------------------------------------------------------------------------------------------
+  # Observability: the Grafana stack (configuration in observability/). Grafana on
+  # http://localhost:3000 is the single place to look: metrics (Prometheus), traces (Tempo) and
+  # logs (Loki), linked to each other by trace id.
+  # ---------------------------------------------------------------------------------------------
+
+  prometheus:
+    image: prom/prometheus:v3.5.0
+    container_name: prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=7d
+      # Tempo writes its span metrics and service graph here.
+      - --web.enable-remote-write-receiver
+      # Keeps the trace ids attached to latency samples, so Grafana can jump from a slow request to its trace.
+      - --enable-feature=exemplar-storage
+    volumes:
+      - ./observability/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    ports:
+      - "9090:9090"
+
+  tempo:
+    image: grafana/tempo:2.8.2
+    container_name: tempo
+    command: ["-config.file=/etc/tempo/tempo.yml"]
+    volumes:
+      - ./observability/tempo/tempo.yml:/etc/tempo/tempo.yml:ro
+      - tempo-data:/var/tempo
+    # OTLP (4317 gRPC, 4318 HTTP) is only reachable inside the compose network.
+
+  loki:
+    image: grafana/loki:3.5.3
+    container_name: loki
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    volumes:
+      - loki-data:/loki
+
+  alloy:
+    image: grafana/alloy:v1.10.2
+    container_name: alloy
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    environment:
+      # Only this project's containers are collected.
+      COMPOSE_PROJECT: ${COMPOSE_PROJECT_NAME}
+    volumes:
+      - ./observability/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      # Read-only access to the Docker API, to discover the containers and read their output.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      - loki
+
+  # Exporters: metrics of the infrastructure the services depend on, scraped by Prometheus.
+  postgres-exporter:
+    image: prometheuscommunity/postgres-exporter:v0.17.1
+    container_name: postgres-exporter
+    environment:
+      # Read-only pg_monitor role (db/init/02-monitoring-role.sh): server-wide statistics for every
+      # database, no table data.
+      DATA_SOURCE_URI: db:5432/postgres?sslmode=disable
+      DATA_SOURCE_USER: ${MONITORING_DB_USER}
+      DATA_SOURCE_PASS: ${MONITORING_DB_PASSWORD}
+    depends_on:
+      db:
+        condition: service_healthy
+
+  redis-exporter:
+    image: oliver006/redis_exporter:v1.74.0
+    container_name: redis-exporter
+    environment:
+      REDIS_ADDR: redis://redis:6379
+    depends_on:
+      - redis
+
+  kafka-exporter:
+    image: danielqsj/kafka-exporter:v1.9.0
+    container_name: kafka-exporter
+    command: ["--kafka.server=kafka:19092"]
+    # Exits if the broker is unreachable at startup.
+    restart: on-failure
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+
+  grafana:
+    image: grafana/grafana:12.1.1
+    container_name: grafana
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+    depends_on:
+      - prometheus
+      - tempo
+      - loki
+
 #  sonarqube:
 #    image: sonarqube:latest
 #    container_name: sonarqube
@@ -204,3 +325,9 @@ services:
 #      - SONAR_ES_BOOTSTRAP_CHECKS_DISABLE=true
 #    ports:
 #      - "9000:9000"
+
+volumes:
+  prometheus-data:
+  tempo-data:
+  loki-data:
+  grafana-data:
