@@ -9,7 +9,16 @@ import org.springframework.stereotype.Repository;
 @Repository
 public interface UserProfileRepository extends JpaRepository<UserProfile, UUID> {
 
-  Optional<UserProfile> findByAuthenticationProviderId(String authenticationProviderId);
+  /**
+   * Finds the user registered with this identity. A subject is only unique within its issuer, so
+   * both identify the user.
+   *
+   * @param issuer the token's {@code iss}
+   * @param authenticationProviderId the token's {@code sub}
+   * @return the user, if registered
+   */
+  Optional<UserProfile> findByIssuerAndAuthenticationProviderId(
+      String issuer, String authenticationProviderId);
 
   Optional<UserProfile> findByEmail(String email);
 }

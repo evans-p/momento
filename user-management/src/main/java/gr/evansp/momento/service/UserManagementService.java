@@ -8,6 +8,7 @@ import gr.evansp.momento.dto.UpdateUserProfileDto;
 import gr.evansp.momento.model.UserFollow;
 import gr.evansp.momento.model.UserProfile;
 import java.util.List;
+import java.util.UUID;
 import org.springframework.stereotype.Service;
 
 /** {@link Service} for managing users */
@@ -38,6 +39,17 @@ public interface UserManagementService {
    * @return {@link UserProfile}
    */
   UserProfile getLoggedInUser(String jwtToken);
+
+  /**
+   * Finds the internal id of the user registered with this identity. Used by the gateway to tell
+   * the services who the caller is. Throws {@link
+   * gr.evansp.momento.exception.ResourceNotFoundException} if no such user is registered.
+   *
+   * @param issuer the token's {@code iss}
+   * @param subject the token's {@code sub}
+   * @return the user id
+   */
+  UUID resolveUserId(String issuer, String subject);
 
   /**
    * Gets the {@link List} of users that the currently logged-in user follows.

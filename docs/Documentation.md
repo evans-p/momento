@@ -618,9 +618,6 @@ docker-compose passes each service **only its own** three values, mapped to `SPR
 |------------------|-----------|
 | cdn              | 8080      |
 | schema-registry  | 8081      |
-| user-management  | 8082      |
-| notifications    | 8083      |
-| posts            | 8084      |
 | postgres         | 5432      |
 | redis            | 6379      |
 | kafka            | 9092 (external), 9093 (controller) |
@@ -629,7 +626,7 @@ docker-compose passes each service **only its own** three values, mapped to `SPR
 | tempo, loki, alloy, postgres-exporter, redis-exporter, kafka-exporter | not published (compose network only) |
 | sonarqube        | 9000 (commented out) |
 
-The OpenAPI description comes from springdoc and is served as JSON at `/v3/api-docs` on cdn, user-management and posts (for example `http://localhost:8080/v3/api-docs` for the CDN). The services use the `springdoc-openapi-starter-webmvc-api` starter, so there is no Swagger UI.
+The OpenAPI description comes from springdoc and is served as JSON at `/v3/api-docs` on cdn, user-management and posts. With the service ports unpublished, read it from inside the compose network (for example `docker exec posts wget -qO- http://localhost:8080/v3/api-docs`); the gateway doesn't route it. The services use the `springdoc-openapi-starter-webmvc-api` starter, so there is no Swagger UI.
 
 ### Management endpoints (Spring Boot Actuator)
 
@@ -782,7 +779,20 @@ docker compose up --build
 - On first start, Postgres runs `db/init/01-service-databases.sh`, which creates one empty database and one owner role per service. `db` has a `pg_isready` healthcheck over TCP, which passes only after that script has finished, and cdn, user-management and posts wait for it (`condition: service_healthy`). Each service then runs its Flyway migrations in its own database.
 - To start from a clean database, run `docker compose down -v`. You **must** do this once if your local Postgres volume predates database-per-service (it was created by the old `db/ddl.sql`, or by the single shared `db` database). Init scripts only run on an empty volume, so the service databases and roles wouldn't exist, and the services would fail to connect.
 
-- The Grafana stack (Prometheus, Tempo, Loki, Alloy, Grafana) and the Postgres, Redis and Kafka exporters start with everything else. Grafana is at http://localhost:3000 and Prometheus at http://localhost:9090. Their data is kept in named volumes (`prometheus-data`, `tempo-data`, `loki-data`, `grafana-data`), which `docker compose down -v` also removes. Alloy mounts the Docker socket read-only to read the containers' logs. To run without it: `docker compose up --build cdn user-management notifications posts` starts only the services and their dependencies.
+- The Grafana stack (Prometheus, Tempo, Loki, Alloy, Grafana) and the Postgres, Redis and Kafka exporters start with everything else. Grafana is at http://localhost:3000 and Prometheus at http://localhost:9090. Their data is kept in named volumes (`prometheus-data`, `tempo-data`, `loki-data`, `grafana-data`), which `docker compose down -v` also removes. Alloy mounts the Docker socket read-only to read the containers' logs. To run without it: `docker compose up --build gateway` starts the gateway, Keycloak, the services and their dependencies.
+- **Using the app:** open http://localhost:3001 (the `front` service) and sign in as `alice` / `alice`, or register on the Keycloak page.
+- **Calling the API:** everything goes through the gateway on http://localhost:8080. Get a token from Keycloak (realm `momento`, public client `momento-app`, test user `alice` / `alice`; the password grant is enabled for local testing only), register, then call the API:
+
+  ```bash
+  TOKEN=$(curl -s http://localhost:8180/realms/momento/protocol/openid-connect/token \
+    -d grant_type=password -d client_id=momento-app -d username=alice -d password=alice \
+    -d scope=openid | jq -r .access_token)
+  curl -X POST -H "Authorization: Bearer $TOKEN" http://localhost:8080/users/v1/register
+  curl -H "Authorization: Bearer $TOKEN" http://localhost:8080/users/v1/
+  ```
+
+  Keycloak's admin console is at http://localhost:8180 (`KEYCLOAK_ADMIN_USER` / `KEYCLOAK_ADMIN_PASSWORD`). It runs in dev mode with its data inside the container, so recreating the container re-imports `keycloak/momento-realm.json`.
+- **Upgrading an existing local database:** user-management's `V2__issuer.sql` gives existing profiles an unknown issuer, so they can't sign in any more. Either reset with `docker compose down -v`, or set their `ISSUER` to the real issuer by hand.
 
 ### Run a service locally (outside Docker)
 
@@ -805,13 +815,15 @@ or add those hostnames to your hosts file. For the CDN, create the storage direc
 | Module          | Test classes                                                                                          | Tests run (incl. parameterized and ArchUnit) |
 |-----------------|-------------------------------------------------------------------------------------------------------|---------------|
 | cdn             | `TestCDNController`, `TestAssetService`, `TestAssetMetadataService`, `TestAssetRepository`, `TestAsset`, `TestFileValidator`, `TestFileNameValidator`, `TestFileContentTypes`, `TestExceptions`, `TestGlobalExceptionHandler`, `TestActuatorEndpoints`, `ArchitectureTest` | 145 |
-| user-management | `TestUserManagementController(Unit)`, `TestUserManagementService(Unit)`, `TestJwtService`, `TestJwtServiceClaims`, `TestFollowProducerService`, `TestUserProfileRepository`, `TestModels`, exception and validator tests, `TestActuatorEndpoints`, `ArchitectureTest` | 199 |
+| user-management | `TestUserManagementController(Unit)`, `TestInternalUserController`, `TestUserManagementService(Unit)`, `TestJwtService`, `TestJwtServiceClaims`, `TestFollowProducerService`, `TestUserProfileRepository`, `TestModels`, exception and validator tests, `TestActuatorEndpoints`, `ArchitectureTest` | 209 |
 | notifications   | `TestFollowConsumerService`, `ArchitectureTest`                                                       | 48 |
-| posts           | `TestPostController`, `TestPostManagementService` (Testcontainers Postgres; the Feign clients are `@MockitoBean`s), `TestModels`, `TestValidators`, `TestValidatorsWithMockedContext`, `TestRemoteServiceErrorDecoder`, `TestGlobalExceptionHandler`, `TestActuatorEndpoints`, `ArchitectureTest` | 137 |
+| posts           | `TestPostController`, `TestPostManagementService` (Testcontainers Postgres; the Feign clients are `@MockitoBean`s), `TestModels`, `TestValidators`, `TestValidatorsWithMockedContext`, `TestRemoteServiceErrorDecoder`, `TestGlobalExceptionHandler`, `TestActuatorEndpoints`, `ArchitectureTest` | 140 |
+| gateway         | `TestAuthentication`, `TestIdentityPropagation`, `TestEdge` (routing, limits, request id, CORS), `TestActuatorEndpoints`, `ArchitectureTest` | 87 |
 
 - **Integration tests** extend `AbstractIntegrationTest`, which starts Testcontainers once per JVM:
   - **cdn, posts:** Postgres 14.
   - **user-management:** Postgres 14, Kafka (KRaft), Schema Registry and Redis on a shared network.
+  - **gateway:** Redis, plus a `StubServer` (the JDK's built-in HTTP server) that serves two test issuers' JWKS, user-management's identity lookup, and an echo backend returning the headers it received. Test tokens are signed with real RSA keys (Nimbus), so signature, issuer, audience and expiry checks run for real.
   - The Postgres container starts **empty**. The service's own Flyway migrations create the schema when the Spring context starts, and Hibernate validates the entities against it. There is no test-only DDL to keep in sync.
   - Properties are wired in with `@DynamicPropertySource`. Tables are cleaned before and after each test.
 - **Actuator tests** (`TestActuatorEndpoints`) check the liveness, readiness, info and Prometheus endpoints on the management port, including that metrics carry the `application` tag. Spring Boot tests switch metrics export off by default, so that test turns the Prometheus registry back on (`management.prometheus.metrics.export.enabled=true`). No OTLP endpoint is configured in tests, so no spans are exported.
@@ -885,7 +897,7 @@ Open TODOs listed in the README:
 - Add chat and post tags.
 - Add profiles for local, Docker and production environments.
 
-Done since the README list was started: Spring Boot Actuator health probes, Flyway migrations per service, database per service (one database and role per service on one Postgres server), and observability on the Grafana stack (metrics, distributed tracing, centralized logs, a dashboard and alert rules; see [Observability](#observability-grafana-stack)).
+Done since the README list was started: Spring Boot Actuator health probes, Flyway migrations per service, database per service (one database and role per service on one Postgres server), observability on the Grafana stack (metrics, distributed tracing, centralized logs, a dashboard and alert rules; see [Observability](#observability-grafana-stack)), and the **API gateway** (Spring Cloud Gateway: token validation for several issuers, identity propagation, routing, rate limiting; see [Gateway](#55-api-gateway-gateway)), with Keycloak as the local identity provider.
 
 > Note: the README mentions **Protocol Buffers** for serialization, but the implementation uses **Avro** with Confluent Schema Registry.
 
@@ -897,9 +909,9 @@ I found these while reviewing the code. They are recorded here as reference for 
 
 ### Security
 
-1. **JWT signatures are not verified.** `JwtServiceImpl` uses `JWT.decode(...)`, which only parses the token. Anyone can forge a token with any `sub` or `email` and act as that user. The service should verify tokens against the provider's JWKS, or rely on a gateway or Keycloak that does.
-2. **`../.env` is committed to git.** It contains database credentials. Consider adding it to `../.gitignore` and committing a `.env.example` instead.
-3. **Posts trusts user-management for authentication.** Posts forwards the token to user-management, so it inherits issue 1. Once user-management verifies signatures, posts is covered too.
+1. **The services trust the network.** The gateway verifies tokens; user-management only decodes them (`JWT.decode(...)`) and posts trusts `X-User-Id`. This holds in docker-compose because only the gateway is published, but anything on the compose network can call a service directly with a forged token or header. In Kubernetes, add `NetworkPolicy`s (gateway → services only), and later service identity (mTLS) (`Architecture.md` §8.1).
+2. **`../.env` is committed to git.** It contains database and admin credentials. Consider adding it to `../.gitignore` and committing a `.env.example` instead.
+3. **Nothing writes `momento_user_id` to Keycloak yet.** The realm maps the user attribute into tokens, and the gateway trusts it from Keycloak, but user-management doesn't set it at registration (that needs the Keycloak Admin API). Until then the gateway always looks the id up (cached in Redis), which works for every issuer.
 
 ### Correctness
 
@@ -919,13 +931,16 @@ I found these while reviewing the code. They are recorded here as reference for 
 
 ### Observability
 
-14. **Sensitive data now reaches Loki.** User-management logs the email, and the full raw token when it can't decode it (`Architecture.md` §11 S4, S5). With centralized logging these lines are kept in Loki for its whole retention period and are searchable by anyone with Grafana access. Remove or mask them.
+14. **Sensitive data now reaches Loki.** User-management logs the email at registration (`Architecture.md` §11 S5). (It no longer logs the raw token, S4.) With centralized logging these lines are kept in Loki for its whole retention period and are searchable by anyone with Grafana access. Remove or mask them.
 15. **Alerts are not routed.** The Prometheus alert rules fire, but there is no Alertmanager or Grafana contact point, so nobody is notified.
 16. **Every request is traced** (`TRACING_SAMPLING_PROBABILITY=1.0`). Fine for local development; lower it once there is real traffic.
 17. **Alloy needs the Docker socket** (mounted read-only) to discover containers and read their logs. Acceptable locally; in Kubernetes use Alloy's Kubernetes discovery instead.
 
 ### Resolved since the previous review
 
+- **JWT signatures were not verified, and services were reachable directly.** The gateway now verifies every token against its issuer's keys and is the only published entry point (§5.5). Users are identified by (issuer, subject), so two providers can't collide on a subject.
+- **Posts called user-management on every write** to resolve the user. It now takes the id from the gateway's `X-User-Id`, and only falls back to the call when the header is missing.
+- **The raw token was logged** when it couldn't be decoded. Only the reason is logged now.
 - **No metrics, tracing or centralized logs.** Every service exposes Prometheus metrics, exports traces to Tempo and writes ECS JSON logs that Alloy ships to Loki, all correlated by trace id in Grafana, with a dashboard and alert rules ([Observability](#observability-grafana-stack)).
 
 - **CDN served JPEGs as `image/png`.** `FileContentTypes.getContentType` now strips the dot from the extension, so the content type matches.

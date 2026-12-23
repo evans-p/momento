@@ -1,5 +1,6 @@
 package gr.evansp.momento.controller;
 
+import gr.evansp.momento.bean.Caller;
 import gr.evansp.momento.dto.CommentDto;
 import gr.evansp.momento.dto.CreateCommentDto;
 import gr.evansp.momento.dto.PostDto;
@@ -24,6 +25,9 @@ import org.springframework.web.multipart.MultipartFile;
 @RequestMapping("posts/v1/")
 public class PostController implements PostControllerAPI {
 
+  /** The caller's internal user id, set by the gateway (Architecture.md §6.1). */
+  static final String USER_ID_HEADER = "X-User-Id";
+
   private final PostService service;
 
   public PostController(PostService service) {
@@ -34,9 +38,10 @@ public class PostController implements PostControllerAPI {
   @PostMapping(value = "upload", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
   public ResponseEntity<PostDto> upload(
       @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
+      @RequestHeader(value = USER_ID_HEADER, required = false) String userId,
       @RequestParam(value = "file", required = false) MultipartFile file,
       @RequestParam(value = "caption", required = false) String caption) {
-    return ResponseEntity.ok(service.createPost(authorization, file, caption));
+    return ResponseEntity.ok(service.createPost(new Caller(userId, authorization), file, caption));
   }
 
   @Override
@@ -57,15 +62,19 @@ public class PostController implements PostControllerAPI {
   @Override
   @PostMapping("{postId}/like")
   public ResponseEntity<PostDto> like(
-      @PathVariable String postId, @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization) {
-    return ResponseEntity.ok(service.like(authorization, postId));
+      @PathVariable String postId,
+      @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
+      @RequestHeader(value = USER_ID_HEADER, required = false) String userId) {
+    return ResponseEntity.ok(service.like(new Caller(userId, authorization), postId));
   }
 
   @Override
   @PostMapping("{postId}/unlike")
   public ResponseEntity<PostDto> unlike(
-      @PathVariable String postId, @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization) {
-    return ResponseEntity.ok(service.unlike(authorization, postId));
+      @PathVariable String postId,
+      @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
+      @RequestHeader(value = USER_ID_HEADER, required = false) String userId) {
+    return ResponseEntity.ok(service.unlike(new Caller(userId, authorization), postId));
   }
 
   @Override
@@ -82,8 +91,10 @@ public class PostController implements PostControllerAPI {
   public ResponseEntity<CommentDto> comment(
       @PathVariable String postId,
       @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
+      @RequestHeader(value = USER_ID_HEADER, required = false) String userId,
       @Valid @RequestBody CreateCommentDto body) {
-    return ResponseEntity.ok(service.comment(authorization, postId, body.content()));
+    return ResponseEntity.ok(
+        service.comment(new Caller(userId, authorization), postId, body.content()));
   }
 
   @Override
@@ -91,8 +102,10 @@ public class PostController implements PostControllerAPI {
   public ResponseEntity<CommentDto> likeComment(
       @PathVariable String postId,
       @PathVariable String commentId,
-      @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization) {
-    return ResponseEntity.ok(service.likeComment(authorization, postId, commentId));
+      @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
+      @RequestHeader(value = USER_ID_HEADER, required = false) String userId) {
+    return ResponseEntity.ok(
+        service.likeComment(new Caller(userId, authorization), postId, commentId));
   }
 
   @Override
@@ -100,7 +113,9 @@ public class PostController implements PostControllerAPI {
   public ResponseEntity<CommentDto> unlikeComment(
       @PathVariable String postId,
       @PathVariable String commentId,
-      @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization) {
-    return ResponseEntity.ok(service.unlikeComment(authorization, postId, commentId));
+      @RequestHeader(HttpHeaders.AUTHORIZATION) String authorization,
+      @RequestHeader(value = USER_ID_HEADER, required = false) String userId) {
+    return ResponseEntity.ok(
+        service.unlikeComment(new Caller(userId, authorization), postId, commentId));
   }
 }

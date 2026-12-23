@@ -39,6 +39,7 @@
         <module>user-management</module>
         <module>notifications</module>
         <module>posts</module>
+        <module>gateway</module>
     </modules>
 
     <scm>

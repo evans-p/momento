@@ -34,7 +34,8 @@ class TestUserManagementServiceUnit {
   private static final String TOKEN = "token";
 
   private static final JwtTokenInfo TOKEN_INFO =
-      new JwtTokenInfo("provider-id", "Vangelis", "Poulakis", "user@example.com", null);
+      new JwtTokenInfo(
+          "https://issuer.test", "provider-id", "Vangelis", "Poulakis", "user@example.com", null);
 
   private JwtService jwtService;
 
@@ -60,13 +61,15 @@ class TestUserManagementServiceUnit {
 
     currentUser = profile();
     when(jwtService.extractUserProfileInfo(TOKEN)).thenReturn(TOKEN_INFO);
-    when(repository.findByAuthenticationProviderId(TOKEN_INFO.authenticationProviderId()))
+    when(repository.findByIssuerAndAuthenticationProviderId(
+            TOKEN_INFO.issuer(), TOKEN_INFO.authenticationProviderId()))
         .thenReturn(Optional.of(currentUser));
   }
 
   @Test
   void testRegister_emailAlreadyRegistered() {
-    when(repository.findByAuthenticationProviderId(TOKEN_INFO.authenticationProviderId()))
+    when(repository.findByIssuerAndAuthenticationProviderId(
+            TOKEN_INFO.issuer(), TOKEN_INFO.authenticationProviderId()))
         .thenReturn(Optional.empty());
     when(repository.findByEmail(TOKEN_INFO.email())).thenReturn(Optional.of(profile()));
 
@@ -140,6 +143,42 @@ class TestUserManagementServiceUnit {
     assertEquals("Name", result.getLastName());
     assertEquals("https://example.com/p.png", result.getProfilePictureUrl());
     assertTrue(result.getUpdatedAt().isAfter(before));
+  }
+
+  @Test
+  void testResolveUserId_registered() {
+    assertEquals(
+        currentUser.getId(),
+        service.resolveUserId(TOKEN_INFO.issuer(), TOKEN_INFO.authenticationProviderId()));
+  }
+
+  @Test
+  void testResolveUserId_sameSubjectOtherIssuer_notFound() {
+    when(repository.findByIssuerAndAuthenticationProviderId(
+            "https://other.test", TOKEN_INFO.authenticationProviderId()))
+        .thenReturn(Optional.empty());
+
+    ResourceNotFoundException exception =
+        assertThrows(
+            ResourceNotFoundException.class,
+            () ->
+                service.resolveUserId("https://other.test", TOKEN_INFO.authenticationProviderId()));
+
+    assertEquals("user.not.found", exception.getMessage());
+  }
+
+  @Test
+  void testRegister_storesIssuer() {
+    when(repository.findByIssuerAndAuthenticationProviderId(
+            TOKEN_INFO.issuer(), TOKEN_INFO.authenticationProviderId()))
+        .thenReturn(Optional.empty());
+    when(repository.findByEmail(TOKEN_INFO.email())).thenReturn(Optional.empty());
+    when(repository.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+
+    UserProfile registered = service.register(TOKEN);
+
+    assertEquals(TOKEN_INFO.issuer(), registered.getIssuer());
+    assertEquals(TOKEN_INFO.authenticationProviderId(), registered.getAuthenticationProviderId());
   }
 
   private static UserProfile profile() {

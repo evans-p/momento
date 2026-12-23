@@ -1,0 +1,227 @@
+spring:
+  application:
+    name: momento-gateway
+
+  # Redis: rate limiter buckets and the user id cache. Short timeouts: when Redis is down, requests
+  # go on without rate limiting and without the cached id rather than waiting for it.
+  data:
+    redis:
+      host: ${REDIS_HOST:redis}
+      port: ${REDIS_PORT:6379}
+      timeout: 500ms
+      connect-timeout: 1s
+
+  cloud:
+    gateway:
+      server:
+        webflux:
+          # Spans for every proxied request, and W3C traceparent forwarded to the services.
+          observability:
+            enabled: true
+          httpclient:
+            connect-timeout: 2000
+            response-timeout: 30s
+
+          # Routing (Architecture.md §8): /users/** -> user-management, /posts/** -> posts,
+          # /cdn/** -> cdn. Nothing else is routed: in particular user-management's /internal/**
+          # endpoints and every service's /actuator/** stay unreachable from outside.
+          # Routes are matched in order: uploads, then other writes, then reads.
+          routes:
+            # ---- Uploads: largest body, strictest rate ------------------------------------------
+            - id: cdn-upload
+              uri: ${CDN_URL:http://cdn:8080}
+              predicates:
+                - Path=/cdn/v1/assets/upload
+                - Method=POST
+              filters:
+                - name: RequestSize
+                  args:
+                    maxSize: ${momento.limits.upload.max-body-size}
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@userOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${momento.limits.upload.replenish-rate}
+                    redis-rate-limiter.burstCapacity: ${momento.limits.upload.burst-capacity}
+
+            - id: posts-upload
+              uri: ${POSTS_URL:http://posts:8080}
+              predicates:
+                - Path=/posts/v1/upload
+                - Method=POST
+              filters:
+                - name: RequestSize
+                  args:
+                    maxSize: ${momento.limits.upload.max-body-size}
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@userOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${momento.limits.upload.replenish-rate}
+                    redis-rate-limiter.burstCapacity: ${momento.limits.upload.burst-capacity}
+
+            # ---- Other writes ----------------------------------------------------------------------
+            - id: users-write
+              uri: ${USER_MANAGEMENT_URL:http://user-management:8080}
+              predicates:
+                - Path=/users/**
+                - Method=POST,PUT,PATCH,DELETE
+              filters:
+                - name: RequestSize
+                  args:
+                    maxSize: ${momento.limits.write.max-body-size}
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@userOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${momento.limits.write.replenish-rate}
+                    redis-rate-limiter.burstCapacity: ${momento.limits.write.burst-capacity}
+
+            - id: posts-write
+              uri: ${POSTS_URL:http://posts:8080}
+              predicates:
+                - Path=/posts/**
+                - Method=POST,PUT,PATCH,DELETE
+              filters:
+                - name: RequestSize
+                  args:
+                    maxSize: ${momento.limits.write.max-body-size}
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@userOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${momento.limits.write.replenish-rate}
+                    redis-rate-limiter.burstCapacity: ${momento.limits.write.burst-capacity}
+
+            - id: cdn-write
+              uri: ${CDN_URL:http://cdn:8080}
+              predicates:
+                - Path=/cdn/**
+                - Method=POST,PUT,PATCH,DELETE
+              filters:
+                - name: RequestSize
+                  args:
+                    maxSize: ${momento.limits.write.max-body-size}
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@userOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${momento.limits.write.replenish-rate}
+                    redis-rate-limiter.burstCapacity: ${momento.limits.write.burst-capacity}
+
+            # ---- Reads -----------------------------------------------------------------------------
+            - id: users-read
+              uri: ${USER_MANAGEMENT_URL:http://user-management:8080}
+              predicates:
+                - Path=/users/**
+              filters:
+                - name: RequestSize
+                  args:
+                    maxSize: ${momento.limits.write.max-body-size}
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@userOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${momento.limits.read.replenish-rate}
+                    redis-rate-limiter.burstCapacity: ${momento.limits.read.burst-capacity}
+
+            - id: posts-read
+              uri: ${POSTS_URL:http://posts:8080}
+              predicates:
+                - Path=/posts/**
+              filters:
+                - name: RequestSize
+                  args:
+                    maxSize: ${momento.limits.write.max-body-size}
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@userOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${momento.limits.read.replenish-rate}
+                    redis-rate-limiter.burstCapacity: ${momento.limits.read.burst-capacity}
+
+            - id: cdn-read
+              uri: ${CDN_URL:http://cdn:8080}
+              predicates:
+                - Path=/cdn/**
+              filters:
+                - name: RequestSize
+                  args:
+                    maxSize: ${momento.limits.write.max-body-size}
+                - name: RequestRateLimiter
+                  args:
+                    key-resolver: "#{@userOrIpKeyResolver}"
+                    redis-rate-limiter.replenishRate: ${momento.limits.read.replenish-rate}
+                    redis-rate-limiter.burstCapacity: ${momento.limits.read.burst-capacity}
+
+momento:
+  # Edge limits. Body sizes are checked against Content-Length before the request is forwarded
+  # (413); the services enforce their own limits too. Rates are tokens per second per user (or per
+  # client IP when anonymous), with bursts up to the burst capacity (429 beyond it).
+  limits:
+    upload:
+      max-body-size: ${GATEWAY_UPLOAD_MAX_BODY_SIZE:5MB}
+      replenish-rate: ${GATEWAY_UPLOAD_REPLENISH_RATE:1}
+      burst-capacity: ${GATEWAY_UPLOAD_BURST_CAPACITY:5}
+    write:
+      max-body-size: ${GATEWAY_MAX_BODY_SIZE:1MB}
+      replenish-rate: ${GATEWAY_WRITE_REPLENISH_RATE:5}
+      burst-capacity: ${GATEWAY_WRITE_BURST_CAPACITY:10}
+    read:
+      replenish-rate: ${GATEWAY_READ_REPLENISH_RATE:20}
+      burst-capacity: ${GATEWAY_READ_BURST_CAPACITY:40}
+
+  gateway:
+    # Trusted token issuers. A token must come from one of the enabled issuers, be signed by its
+    # keys, be unexpired, and carry one of its audiences.
+    issuers:
+      # Keycloak (docker-compose). The issuer is the public URL clients get tokens from; the keys
+      # are fetched over the internal network.
+      - name: keycloak
+        enabled: ${KEYCLOAK_AUTH_ENABLED:true}
+        issuer-uri: ${KEYCLOAK_ISSUER_URI:http://localhost:8180/realms/momento}
+        jwk-set-uri: ${KEYCLOAK_JWK_SET_URI:http://keycloak:8080/realms/momento/protocol/openid-connect/certs}
+        audiences: ${KEYCLOAK_AUDIENCES:momento-api}
+        # Keycloak is ours: its tokens may carry the internal user id (momento_user_id).
+        trust-user-id-claim: true
+      # Google ID tokens ("Sign in with Google"). The audience is your OAuth client id.
+      - name: google
+        enabled: ${GOOGLE_AUTH_ENABLED:false}
+        issuer-uri: https://accounts.google.com
+        jwk-set-uri: https://www.googleapis.com/oauth2/v3/certs
+        audiences: ${GOOGLE_CLIENT_ID:unset}
+        trust-user-id-claim: false
+
+    identity:
+      user-id-claim: momento_user_id
+      user-management-url: ${USER_MANAGEMENT_URL:http://user-management:8080}
+      lookup-timeout: 2s
+      cache-ttl: 1h
+
+    cors:
+      allowed-origins: ${GATEWAY_CORS_ALLOWED_ORIGINS:http://localhost:3001}
+      max-age: 1h
+
+## Actuator. Management endpoints listen on their own port, which is never published.
+management:
+  server:
+    port: ${MANAGEMENT_PORT:8081}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus
+  endpoint:
+    health:
+      show-details: never
+      # Readiness: the process only. Redis is optional (no rate limiting and no id cache while it
+      # is down), and the services have their own readiness.
+      group:
+        readiness:
+          include: readinessState
+  ## Observability (see docs/Documentation.md): metrics tagged with the service name, latency
+  ## histograms for incoming requests, proxied requests and the gateway's own HTTP calls.
+  metrics:
+    tags:
+      application: ${spring.application.name}
+    distribution:
+      percentiles-histogram:
+        http.server.requests: true
+        http.client.requests: true
+        spring.cloud.gateway.requests: true
+        lettuce: true
+  tracing:
+    sampling:
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}

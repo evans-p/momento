@@ -10,6 +10,7 @@ COPY posts/pom.xml ./posts/
 COPY cdn/pom.xml ./cdn/
 COPY user-management/pom.xml ./user-management/
 COPY notifications/pom.xml ./notifications/
+COPY gateway/pom.xml ./gateway/
 
 RUN mvn dependency:go-offline -B -pl posts
 

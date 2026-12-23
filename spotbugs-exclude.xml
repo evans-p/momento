@@ -22,4 +22,14 @@
         <Class name="gr.evansp.momento.service.FollowProducerServiceImpl"/>
         <Bug pattern="EI_EXPOSE_REP2"/>
     </Match>
+
+    <!-- Gateway: WebClient, JsonMapper and the Redis template are shared, thread-safe Spring beans. -->
+    <Match>
+        <Or>
+            <Class name="gr.evansp.momento.client.UserManagementClient"/>
+            <Class name="gr.evansp.momento.security.ErrorResponseWriter"/>
+            <Class name="gr.evansp.momento.service.UserIdResolverServiceImpl"/>
+        </Or>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
 </FindBugsFilter>

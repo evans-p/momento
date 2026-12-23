@@ -18,6 +18,7 @@ scrape_configs:
           - user-management:8081
           - notifications:8081
           - posts:8081
+          - gateway:8081
 
   - job_name: observability
     static_configs:

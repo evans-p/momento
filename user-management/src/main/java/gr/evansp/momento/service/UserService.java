@@ -1,6 +1,7 @@
 package gr.evansp.momento.service;
 
 import gr.evansp.momento.controller.UserManagementController;
+import gr.evansp.momento.dto.ResolvedUserDto;
 import gr.evansp.momento.dto.UpdateUserProfileDto;
 import gr.evansp.momento.dto.UserFollowDto;
 import gr.evansp.momento.dto.UserProfileDto;
@@ -32,6 +33,16 @@ public interface UserService {
    * @return the {@link UserProfileDto} of the requested user
    */
   UserProfileDto getUser(String userId);
+
+  /**
+   * Finds the internal id of the user registered with this identity (issuer and subject of their
+   * token).
+   *
+   * @param issuer the token's {@code iss}
+   * @param subject the token's {@code sub}
+   * @return the {@link ResolvedUserDto} holding the user id
+   */
+  ResolvedUserDto resolveUserId(String issuer, String subject);
 
   /**
    * Gets the profile of the currently logged-in user, as identified by the given JWT token.

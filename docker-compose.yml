@@ -27,8 +27,6 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${CDN_DB_NAME}
       SPRING_DATASOURCE_USERNAME: ${CDN_DB_USER}
       SPRING_DATASOURCE_PASSWORD: ${CDN_DB_PASSWORD}
-    ports:
-      - "8080:8080"
     volumes:
       - C:/var/cdn/storage:/var/cdn/storage
     depends_on:
@@ -43,8 +41,6 @@ services:
     container_name: notifications
     environment:
       <<: *observability-env
-    ports:
-      - "8083:8080"
     depends_on:
       - kafka
       - schema-registry
@@ -61,8 +57,6 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${USER_MANAGEMENT_DB_NAME}
       SPRING_DATASOURCE_USERNAME: ${USER_MANAGEMENT_DB_USER}
       SPRING_DATASOURCE_PASSWORD: ${USER_MANAGEMENT_DB_PASSWORD}
-    ports:
-      - "8082:8080"
     depends_on:
       db:
         condition: service_healthy
@@ -87,8 +81,6 @@ services:
       SPRING_DATASOURCE_PASSWORD: ${POSTS_DB_PASSWORD}
       USER_MANAGEMENT_URL: http://user-management:8080
       CDN_URL: http://cdn:8080
-    ports:
-      - "8084:8080"
     depends_on:
       db:
         condition: service_healthy

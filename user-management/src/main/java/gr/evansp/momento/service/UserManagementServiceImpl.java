@@ -66,7 +66,8 @@ public class UserManagementServiceImpl implements UserManagementService {
     JwtTokenInfo tokenInfo = jwtService.extractUserProfileInfo(jwtToken);
 
     Optional<UserProfile> fetchedProfile =
-        repository.findByAuthenticationProviderId(tokenInfo.authenticationProviderId());
+        repository.findByIssuerAndAuthenticationProviderId(
+            tokenInfo.issuer(), tokenInfo.authenticationProviderId());
 
     if (fetchedProfile.isPresent()) {
       log.info(
@@ -99,15 +100,24 @@ public class UserManagementServiceImpl implements UserManagementService {
     JwtTokenInfo tokenInfo = jwtService.extractUserProfileInfo(jwtToken);
 
     return repository
-        .findByAuthenticationProviderId(tokenInfo.authenticationProviderId())
+        .findByIssuerAndAuthenticationProviderId(
+            tokenInfo.issuer(), tokenInfo.authenticationProviderId())
         .orElseThrow(
             () -> {
               log.warn(
-                  "getLoggedInUser: logged in user, not found. email: {}, providerId: {}",
-                  tokenInfo.email(),
+                  "getLoggedInUser: logged in user, not found. issuer: {}, providerId: {}",
+                  tokenInfo.issuer(),
                   tokenInfo.authenticationProviderId());
               return new ResourceNotFoundException(USER_NOT_FOUND, new Object[] {""});
             });
+  }
+
+  @Override
+  public UUID resolveUserId(String issuer, String subject) {
+    return repository
+        .findByIssuerAndAuthenticationProviderId(issuer, subject)
+        .map(UserProfile::getId)
+        .orElseThrow(() -> new ResourceNotFoundException(USER_NOT_FOUND, new Object[] {""}));
   }
 
   @Override
@@ -237,6 +247,7 @@ public class UserManagementServiceImpl implements UserManagementService {
   private UserProfile createUserProfileFromJwtTokenInfo(JwtTokenInfo tokenInfo) {
     UserProfile profile = new UserProfile();
 
+    profile.setIssuer(tokenInfo.issuer());
     profile.setAuthenticationProviderId(tokenInfo.authenticationProviderId());
     profile.setFirstName(tokenInfo.firstName());
     profile.setLastName(tokenInfo.lastName());

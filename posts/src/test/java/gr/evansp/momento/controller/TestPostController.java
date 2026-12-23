@@ -1,6 +1,8 @@
 package gr.evansp.momento.controller;
 
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
@@ -17,6 +19,7 @@ import gr.evansp.momento.model.Comment;
 import gr.evansp.momento.model.Post;
 import gr.evansp.momento.service.PostManagementService;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -180,6 +183,61 @@ class TestPostController extends AbstractIntegrationTest {
         .perform(post(BASE_URI + post.getId() + "/unlike").header("Authorization", AUTHORIZATION))
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.likesCount").value(1));
+  }
+
+  @Test
+  void testUserIdFromGateway_noCallToUserManagement() throws Exception {
+    UUID gatewayUser = UUID.randomUUID();
+
+    mockMvc
+        .perform(
+            multipart(BASE_URI + "upload")
+                .file(file)
+                .header("Authorization", "Bearer not-resolved-by-posts")
+                .header("X-User-Id", gatewayUser.toString()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownerId").value(gatewayUser.toString()));
+
+    verify(userManagementClient, never()).getLoggedInUser(anyString());
+  }
+
+  @Test
+  void testUserIdFromGateway_usedForLikesAndComments() throws Exception {
+    Post post = createPost();
+    UUID gatewayUser = UUID.randomUUID();
+
+    mockMvc
+        .perform(
+            post(BASE_URI + post.getId() + "/comments")
+                .header("Authorization", "Bearer not-resolved-by-posts")
+                .header("X-User-Id", gatewayUser.toString())
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"content\":\"hi\"}"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.userId").value(gatewayUser.toString()));
+    mockMvc
+        .perform(
+            post(BASE_URI + post.getId() + "/like")
+                .header("Authorization", "Bearer not-resolved-by-posts")
+                .header("X-User-Id", gatewayUser.toString()))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.likesCount").value(1));
+
+    verify(userManagementClient, never()).getLoggedInUser(anyString());
+  }
+
+  @Test
+  void testMalformedUserIdFromGateway_fallsBackToUserManagement() throws Exception {
+    mockMvc
+        .perform(
+            multipart(BASE_URI + "upload")
+                .file(file)
+                .header("Authorization", AUTHORIZATION)
+                .header("X-User-Id", "not-a-uuid"))
+        .andExpect(status().isOk())
+        .andExpect(jsonPath("$.ownerId").value(USER_ID.toString()));
+
+    verify(userManagementClient).getLoggedInUser(AUTHORIZATION);
   }
 
   @Test

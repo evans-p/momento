@@ -2,7 +2,7 @@
 
 > This document assesses Momento's architecture against widely accepted microservices practices: service boundaries, data ownership, communication, resilience, observability, security, deployment and testing. It records what the system does today, where it departs from good practice, and a prioritized plan to close the gaps.
 >
-> **Scope note:** token signature validation is out of scope. It will be done centrally by an API gateway. The analysis still covers what a gateway-based trust model requires from the services behind it (§8).
+> **Scope note:** token signature validation is done centrally by the API gateway (the `gateway` module, `Documentation.md` §5.5), not by the services. The analysis covers what this gateway-based trust model requires from the services behind it (§8).
 >
 > Companion document: [`Documentation.md`](Documentation.md) describes the services, APIs and schemas in detail.
 
@@ -45,16 +45,16 @@ The main gaps are those typical of a system that was designed as microservices b
 
 | # | Theme | Gap | Impact |
 |---|-------|-----|--------|
-| 1 | **Coupling** | Posts calls user-management synchronously on **every write**, only to turn a token into a user id. | Posts can't accept writes while user-management is down. Latency adds up across calls. |
+| 1 | **Coupling** | ✅ Largely resolved: the gateway resolves the caller's user id once (cached in Redis) and sends it as `X-User-Id`, so posts no longer calls user-management on writes. The call remains as a fallback when the header is missing. | Posts' writes now depend on user-management only when the gateway couldn't resolve the id. |
 | 2 | **Data consistency** | User-management writes the follow to the database and sends a Kafka event in the same method, with no outbox. Unfollows publish no event at all. | Events can be lost, or published for changes that were rolled back. Consumers can't stay in sync. |
 | 3 | **Data ownership** | ✅ Largely resolved: each service has its own database and owner role, can connect to its own database only, and migrates it with Flyway. What remains shared is the Postgres **server**. | An outage, restart or upgrade of that server affects every service, and they compete for its CPU, memory, I/O and connections. |
 | 4 | **Observability** | ✅ Largely resolved: health probes, Prometheus metrics, distributed tracing (OpenTelemetry → Tempo) and structured logs in Loki, correlated by trace id, with a Grafana dashboard and alert rules. What remains: alerts are not routed anywhere (no Alertmanager), and logs still contain tokens and emails (§11 S4, S5). | Alerts are only visible in Grafana and Prometheus. Sensitive data now reaches a central log store. |
 | 5 | **Media** | The "CDN" stores files on a local disk and serves them through Spring MVC with no cache headers. Posts proxies every upload through itself. | The CDN can't scale horizontally and carries load a real CDN should take. Every upload transfers the bytes twice. |
-| 6 | **Edge trust** | Every service publishes its port directly, and there is no plan for how identity travels from the gateway to the services. | Gateway authentication can be bypassed. |
+| 6 | **Edge trust** | ✅ Largely resolved in docker-compose: only the gateway is published; it validates tokens, strips client-supplied identity headers and sets `X-User-Id` / `X-User-Sub` / `X-User-Issuer`. What remains: nothing stops a container on the compose network from calling a service directly (no NetworkPolicies or service identity yet). | Gateway authentication can only be bypassed from inside the internal network. |
 | 7 | **Messaging robustness** | No dead-letter topic, no event ids, a date-only event timestamp, auto-created topics and replication factor 1. | Bad messages block or vanish. Consumers can't deduplicate. |
 
 None of these require a redesign. Sections 4–18 analyse each area and section 20 orders the fixes. The highest-value steps are:
-1. Propagate identity from the gateway (this removes gap 1).
+1. ✅ Done: propagate identity from the gateway (gaps 1 and 6).
 2. Add a transactional outbox (gap 2).
 3. ✅ Done: Micrometer metrics, tracing and centralized logs on the Grafana stack (gap 4).
 4. ✅ Done: database per service, with per-service credentials and Flyway migrations (gap 3).
@@ -67,15 +67,16 @@ None of these require a redesign. Sections 4–18 analyse each area and section 
 graph LR
     Client((Client))
 
-    subgraph Edge["Edge (planned)"]
-        GW[API Gateway<br/>token validation, routing, rate limiting]
+    subgraph Edge
+        GW[gateway :8080<br/>token validation, X-User-Id,<br/>routing, rate limiting]
+        KC[Keycloak :8180]
     end
 
-    subgraph Services
-        UM[user-management<br/>:8082]
-        POSTS[posts<br/>:8084]
-        CDN[cdn<br/>:8080]
-        NOTIF[notifications<br/>:8083]
+    subgraph Services["Services (no published ports)"]
+        UM[user-management]
+        POSTS[posts]
+        CDN[cdn]
+        NOTIF[notifications]
     end
 
     subgraph Data
@@ -90,11 +91,14 @@ graph LR
         SR[Schema Registry]
     end
 
-    Client -.-> GW
-    Client --> UM & POSTS & CDN
-    GW -.-> UM & POSTS & CDN
+    Client --> GW
+    Client -. "sign in" .-> KC
+    GW -. "JWKS" .-> KC
+    GW --> UM & POSTS & CDN
+    GW -- "resolve (iss, sub), cached" --> UM
+    GW --> REDIS
 
-    POSTS -- "sync: GET /users/v1/ (every write)" --> UM
+    POSTS -. "sync: GET /users/v1/ (fallback only)" .-> UM
     POSTS -- "sync: POST /cdn/v1/assets/upload" --> CDN
 
     UM --> PGU
@@ -110,9 +114,10 @@ graph LR
 | Service | Responsibility | Store | Sync deps | Async |
 |---------|---------------|-------|-----------|-------|
 | user-management | Profiles, follow graph | PG database `user_management` (role `user_management_svc`), Redis | – | Produces `follow-topic` |
-| posts | Posts, likes, comments | PG database `posts` (role `posts_svc`) | user-management, cdn | – |
+| posts | Posts, likes, comments | PG database `posts` (role `posts_svc`) | cdn (user-management only as a fallback) | – |
 | cdn | Image storage and delivery | PG database `cdn` (role `cdn_svc`), local disk | – | – |
 | notifications | Reacts to social events | – | – | Consumes `follow-topic` (logs only) |
+| gateway | Edge: token validation, identity propagation, routing, rate and size limits | Redis (rate limit buckets, user id cache) | Keycloak / Google (keys), user-management (id lookup, cached) | – |
 
 ---
 
@@ -125,18 +130,18 @@ Legend: ✅ follows the practice · 🟡 partially · ❌ missing or contrary.
 | Single responsibility per service | ✅ | Clear purposes. Posts keeps likes and comments together, which is the right call (§4). |
 | Database per service | ✅ | One database and one non-superuser owner role per service, each able to connect to its own database only. They share one Postgres server, a deliberate trade-off (§5.1). |
 | Independent schema evolution | ✅ | Flyway per service, with its own history table in its own schema. Tests run the real migrations (§5.3). |
-| Loose coupling / async where possible | 🟡 | Kafka exists, but posts depends synchronously on user-management for every write (§6.1). |
+| Loose coupling / async where possible | 🟡 | Kafka exists, and the identity lookup on every write is gone (the gateway sends `X-User-Id`, §6.1). Uploads are still proxied synchronously through posts to the CDN (§6.2). |
 | Reliable event publishing | ❌ | Database write and Kafka send are separate, with no outbox. No unfollow events (§7.1). |
 | Idempotent consumers, DLQ | ❌ | No event id, no dead-letter topic (§7.3). |
 | Schema / contract management | 🟡 | Avro and Schema Registry are good, but the `.avsc` is copied into two modules and the HTTP DTOs are copied by hand (§6.3, §7.2). |
 | Timeouts on remote calls | 🟡 | Set in posts. Nowhere else. |
 | Retries / circuit breakers / bulkheads | ❌ | None (§9). |
-| Graceful degradation | 🟡 | Redis errors are tolerated. Posts reads work while user-management is down. Writes don't. |
+| Graceful degradation | 🟡 | Redis errors are tolerated (in the gateway too: no rate limiting, no id cache). Posts reads work while user-management is down, and writes too for users whose id the gateway has cached. |
 | Health checks / readiness | ✅ | Actuator liveness and readiness on a separate management port, used by compose healthchecks (§10). |
 | Metrics | ✅ | Micrometer + Prometheus (`/actuator/prometheus` on the management port), scraped by Prometheus. Grafana dashboard and Prometheus alert rules (§10). |
 | Distributed tracing / correlation id | ✅ | Micrometer Tracing over OpenTelemetry, exported to Tempo. W3C `traceparent` propagates through MVC, Feign and Kafka (§10). |
-| Structured, PII-safe logging | 🟡 | Structured (ECS JSON) with `traceId`/`spanId`, collected into Loki. Not PII-safe yet: the email is logged, and user-management logs the full raw token when it can't decode it (§11). |
-| Edge gateway | 🟡 | Planned. Services are currently exposed directly (§8). |
+| Structured, PII-safe logging | 🟡 | Structured (ECS JSON) with `traceId`/`spanId`, collected into Loki. Not PII-safe yet: the email is logged (§11 S5). Tokens are no longer logged. |
+| Edge gateway | ✅ | Spring Cloud Gateway: multi-issuer token validation, identity headers, routing, Redis rate limits, size limits, request ids, CORS. Only the gateway is published (§8). |
 | Zero-trust between services | ❌ | No network isolation, no service identity (§11). |
 | Stateless services | 🟡 | All are stateless except cdn, which writes to local disk (§12). |
 | Externalized config (12-factor) | 🟡 | Environment variables with defaults. `../.env` with secrets is committed (§15). |
@@ -247,6 +252,13 @@ Posts calls `GET /users/v1/` on user-management for **every** write, only to tur
 
 During the transition, posts can keep the current lookup as a fallback when the header is missing.
 
+**✅ Status: implemented, with one adaptation.** The gateway accepts tokens from several issuers (Keycloak and Google), and a public issuer such as Google can't carry `momento_user_id`. So:
+- The gateway takes `X-User-Id` from the `momento_user_id` claim only on issuers Momento controls (Keycloak, `trust-user-id-claim`). For every other token it looks the id up once in user-management (`GET /internal/v1/users/resolve`, not routed publicly) by **(issuer, subject)**, and caches it in Redis for an hour.
+- It always strips client-supplied `X-User-Id`, `X-User-Sub` and `X-User-Issuer`, and sets them from the validated token.
+- Users are identified by (issuer, subject) in user-management (`V2__issuer.sql`), since a subject is only unique within its issuer.
+- Posts uses `X-User-Id` and keeps the user-management call only as a fallback. It passes the id to its services in a `Caller` record rather than through an argument resolver.
+- Step 1 (user-management writing `momento_user_id` to Keycloak at registration) is not done yet. The realm already maps the attribute into tokens, so once it is written, Keycloak users need no lookup at all.
+
 ### 6.2 Upload proxying
 
 The client sends the image to posts, and posts re-sends it to the CDN through Feign. This has three costs:
@@ -329,25 +341,25 @@ Naming convention: topics as `<domain>.<entity>.<event>` (for example `user.foll
 
 ## 8. API Gateway & Edge Concerns
 
-The planned gateway (Spring Cloud Gateway or Nginx) is the right place for:
+The gateway (the `gateway` module, Spring Cloud Gateway on WebFlux; details in `Documentation.md` §5.5) is the right place for:
 
-| Concern | Notes |
-|---------|-------|
-| Token validation | Planned. Validate against the IdP's JWKS with cached keys. |
-| Identity propagation | Forward `X-User-Id` and `X-User-Sub`. **Strip** the same headers on incoming client requests (§6.1). |
-| Routing | `/users/**` → user-management, `/posts/**` → posts, `/cdn/**` → cdn. |
-| Rate limiting | Per user, falling back to per IP. Spring Cloud Gateway's `RequestRateLimiter` can use the existing Redis. Use stricter limits for uploads and writes. |
-| Request size limits | Reject bodies over the limit at the edge, before they reach services. |
-| Correlation id | Generate `traceparent` (W3C) / `X-Request-Id` if absent (§10). |
-| CORS | Configure once, at the gateway. |
-| TLS termination | At the gateway or ingress. |
-| Static media | Serve `/cdn/v1/assets/**` from cache (Nginx or CDN edge) without reaching Spring (§12). |
+| Concern | Notes | Status |
+|---------|-------|--------|
+| Token validation | Validate against the IdP's JWKS with cached keys. | ✅ Several issuers (Keycloak, Google), each with its own JWKS, issuer and audience checks |
+| Identity propagation | Forward `X-User-Id` and `X-User-Sub`. **Strip** the same headers on incoming client requests (§6.1). | ✅ Plus `X-User-Issuer`; id from a trusted claim or a cached lookup |
+| Routing | `/users/**` → user-management, `/posts/**` → posts, `/cdn/**` → cdn. | ✅ Nothing else is routed (`/internal/**`, `/actuator/**`); path tricks rejected by the firewall |
+| Rate limiting | Per user, falling back to per IP. Spring Cloud Gateway's `RequestRateLimiter` can use the existing Redis. Use stricter limits for uploads and writes. | ✅ Three tiers (uploads, writes, reads), configurable |
+| Request size limits | Reject bodies over the limit at the edge, before they reach services. | ✅ 5 MB uploads, 1 MB otherwise (by `Content-Length`) |
+| Correlation id | Generate `traceparent` (W3C) / `X-Request-Id` if absent (§10). | ✅ |
+| CORS | Configure once, at the gateway. | ✅ |
+| TLS termination | At the gateway or ingress. | ❌ Open (ingress, once deployed) |
+| Static media | Serve `/cdn/v1/assets/**` from cache (Nginx or CDN edge) without reaching Spring (§12). | ❌ Open (routed through the gateway for now) |
 
 ### 8.1 What the services must do for gateway-based trust to hold
 
 Delegating authentication to the gateway is a standard pattern, but it only works if the gateway can't be bypassed:
 
-1. **Don't publish service ports.** In `../docker-compose.yml`, `cdn`, `user-management`, `notifications` and `posts` all map host ports. In production, only the gateway should be reachable from outside. Use an internal network, and Kubernetes `NetworkPolicy` to allow only gateway → services and the known service → service paths.
+1. **Don't publish service ports.** ✅ Done in `../docker-compose.yml`: only the gateway (and Keycloak) is published; `cdn`, `user-management`, `notifications` and `posts` are reachable on the compose network only. In production, only the gateway should be reachable from outside. Use an internal network, and Kubernetes `NetworkPolicy` to allow only gateway → services and the known service → service paths.
 2. **Never trust identity headers from outside.** The gateway strips them, and the services only accept them from the internal network.
 3. **Consider service identity later.** mTLS through a service mesh (Linkerd or Istio), or signed internal tokens, so a compromised pod can't impersonate the gateway.
 4. **Authorization stays in the services.** The gateway answers "who is this?". Ownership checks ("can this user edit this post?") belong in the owning service. Posts has no edit or delete endpoints yet; when they're added, they must check `ownerId == X-User-Id`.
@@ -427,10 +439,10 @@ Token validation is deferred to the gateway (see the scope note). The remaining 
 
 | # | Finding | Severity | Recommendation |
 |---|---------|----------|----------------|
-| S1 | Services are reachable directly, bypassing the gateway | High | §8.1: internal networks, no published ports, NetworkPolicies. |
+| S1 | 🟡 Mostly resolved: in docker-compose only the gateway is published, so services can't be reached from outside. Anything on the compose network still can | High | §8.1: NetworkPolicies (gateway → services only) once on Kubernetes, then service identity. |
 | S2 | `../.env` with database credentials is committed | High | Remove it from git (and rotate the credentials), commit a `.env.example`, and use a secret store (Kubernetes Secrets, Vault or SOPS) in deployed environments. |
 | S3 | ✅ Resolved: services no longer use the Postgres superuser. Each has its own non-superuser role that owns its database and can connect to nothing else | – | Next step: split each role into a migration owner and a DML-only runtime role (§5.1). |
-| S4 | **The full token is logged** when it can't be decoded (`JwtServiceImpl`: `"Invalid token: {}"`) | High | Never log credentials. Log a reason only. |
+| S4 | ✅ Resolved: `JwtServiceImpl` logged the full token when it couldn't decode it. It now logs only the reason | – | Keep credentials out of logs. |
 | S5 | PII in logs (email in `register` / `getLoggedInUser` warnings) | Medium | Log internal ids, not email. |
 | S6 | Kafka PLAINTEXT, Redis without auth, Schema Registry open | Medium (prod) | SASL/TLS for Kafka, ACLs per service principal, Redis `requirepass` or ACL users with TLS, authentication on Schema Registry. |
 | S7 | OpenAPI spec (`/v3/api-docs`) exposed by every REST service (there is no Swagger UI) | Low | Disable it in production (`springdoc.api-docs.enabled=false`), or publish one aggregated spec at the gateway behind authentication. |
@@ -602,8 +614,8 @@ Key properties of the target:
 | # | Action | Sections | Status |
 |---|--------|----------|--------|
 | 1 | Add Actuator (liveness and readiness), Micrometer + Prometheus, and Micrometer Tracing (OTel) with `traceId` in logs, to all services | §10 | ✅ Done: Actuator, Prometheus metrics, OTel tracing to Tempo, ECS logs to Loki, Grafana dashboard and alert rules |
-| 2 | Stop logging tokens and emails. Remove `../.env` from git, rotate the credentials, add `.env.example` | §11 S2, S4, S5 | ❌ Open |
-| 3 | Unpublish service ports in compose except for local debugging. Add healthchecks and `condition: service_healthy` | §8.1, §16 | 🟡 Service and Postgres healthchecks done. Ports still published. Kafka and Redis healthchecks open |
+| 2 | Stop logging tokens and emails. Remove `../.env` from git, rotate the credentials, add `.env.example` | §11 S2, S4, S5 | 🟡 Tokens no longer logged. Emails and `.env` open |
+| 3 | Unpublish service ports in compose except for local debugging. Add healthchecks and `condition: service_healthy` | §8.1, §16 | 🟡 Ports unpublished (only the gateway and Keycloak are). Service and Postgres healthchecks done. Kafka and Redis healthchecks open |
 | 4 | One Postgres role per service. Flyway migrations per service, used by Testcontainers too | §5.1, §5.3 | ✅ Done: database and owner role per service on one Postgres server, Flyway per service. Optional: separate migration/runtime roles |
 | 5 | Fix the CDN content type, add immutable `Cache-Control` and `ETag`, add the `CONTENT_HASH` unique constraint | §12 | 🟡 Content type fixed. Unique constraint done (cdn `V2` migration). Cache headers open |
 
@@ -611,7 +623,7 @@ Key properties of the target:
 
 | # | Action | Sections |
 |---|--------|----------|
-| 6 | Gateway identity propagation (`X-User-Id` from an IdP attribute). Remove posts → user-management calls | §6.1, §8 |
+| 6 | ✅ Done: gateway identity propagation (`X-User-Id` from a trusted claim or a cached lookup). Posts calls user-management only as a fallback. Open: user-management writing `momento_user_id` to Keycloak | §6.1, §8 |
 | 7 | Transactional outbox in user-management. Publish unfollows. Version the event schema (`eventId`, `occurredAt`, `type`). Keep schemas in one place | §7.1, §7.2 |
 | 8 | Notifications: `DefaultErrorHandler` + DLT, `ErrorHandlingDeserializer`, idempotent processing. Declare topics explicitly | §7.3, §7.4 |
 | 9 | User-management: atomic counter updates (drop `SERIALIZABLE` or add retries). Cache DTOs and evict on follow/unfollow | §5.2, §14 |
