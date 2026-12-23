@@ -19,7 +19,8 @@ services:
   cdn:
     build:
       context: .
-      dockerfile: cdn/Dockerfile
+      dockerfile: Dockerfile
+      target: cdn
     container_name: cdn
     environment:
       <<: *observability-env
@@ -37,7 +38,8 @@ services:
   notifications:
     build:
       context: .
-      dockerfile: notifications/Dockerfile
+      dockerfile: Dockerfile
+      target: notifications
     container_name: notifications
     environment:
       <<: *observability-env
@@ -49,7 +51,8 @@ services:
   user-management:
     build:
       context: .
-      dockerfile: user-management/Dockerfile
+      dockerfile: Dockerfile
+      target: user-management
     container_name: user-management
     environment:
       <<: *observability-env
@@ -71,7 +74,8 @@ services:
   posts:
     build:
       context: .
-      dockerfile: posts/Dockerfile
+      dockerfile: Dockerfile
+      target: posts
     container_name: posts
     environment:
       <<: *observability-env
@@ -89,6 +93,59 @@ services:
       user-management:
         condition: service_healthy
     healthcheck: *actuator-healthcheck
+
+  gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: gateway
+    container_name: gateway
+    environment:
+      <<: *observability-env
+      USER_MANAGEMENT_URL: http://user-management:8080
+      POSTS_URL: http://posts:8080
+      CDN_URL: http://cdn:8080
+      REDIS_HOST: redis
+      # Tokens carry the issuer clients see (localhost); the keys are fetched over the compose network.
+      KEYCLOAK_ISSUER_URI: http://localhost:8180/realms/momento
+      KEYCLOAK_JWK_SET_URI: http://keycloak:8080/realms/momento/protocol/openid-connect/certs
+      # Google sign-in: off unless a client id is configured.
+      GOOGLE_AUTH_ENABLED: ${GOOGLE_AUTH_ENABLED:-false}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-unset}
+    ports:
+      - "8080:8080"
+    depends_on:
+      redis:
+        condition: service_started
+      keycloak:
+        condition: service_started
+      user-management:
+        condition: service_started
+      posts:
+        condition: service_started
+      cdn:
+        condition: service_started
+    healthcheck: *actuator-healthcheck
+
+
+  # Identity provider for local development, with the 'momento' realm imported on startup
+  # (keycloak/momento-realm.json: client 'momento-app', test user alice/alice). Admin console on
+  # http://localhost:8180. Dev mode keeps its data in the container: recreating it re-imports the realm.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    container_name: keycloak
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD}
+      # Tokens always carry this issuer, whichever address they were requested on; requests from
+      # the compose network (the gateway fetching keys) may still use http://keycloak:8080.
+      KC_HOSTNAME: http://localhost:8180
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    volumes:
+      - ./keycloak/momento-realm.json:/opt/keycloak/data/import/momento-realm.json:ro
+    ports:
+      - "8180:8080"
 
   db:
     image: postgres:14
