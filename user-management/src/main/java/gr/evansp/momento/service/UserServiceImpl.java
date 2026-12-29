@@ -1,5 +1,6 @@
 package gr.evansp.momento.service;
 
+import gr.evansp.momento.dto.ResolvedUserDto;
 import gr.evansp.momento.dto.UpdateUserProfileDto;
 import gr.evansp.momento.dto.UserFollowDto;
 import gr.evansp.momento.dto.UserProfileDto;
@@ -27,6 +28,11 @@ public class UserServiceImpl implements UserService {
   @Override
   public UserProfileDto getUser(String userId) {
     return UserProfileDto.of(userManagementService.getUser(userId));
+  }
+
+  @Override
+  public ResolvedUserDto resolveUserId(String issuer, String subject) {
+    return new ResolvedUserDto(userManagementService.resolveUserId(issuer, subject).toString());
   }
 
   @Override

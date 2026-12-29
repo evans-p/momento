@@ -17,6 +17,8 @@ import org.springframework.stereotype.Service;
 @Service
 public class JwtServiceImpl implements JwtService {
 
+  private static final Set<String> ISSUER_CLAIM = Set.of("iss");
+
   private static final Set<String> AUTHENTICATION_PROVIDER_ID_CLAIM = Set.of("sub");
 
   private static final Set<String> FIRST_NAME_CLAIM =
@@ -33,13 +35,15 @@ public class JwtServiceImpl implements JwtService {
     try {
       DecodedJWT decodedJWT = JWT.decode(token);
       return new JwtTokenInfo(
+          getClaimAsString(decodedJWT, ISSUER_CLAIM),
           getClaimAsString(decodedJWT, AUTHENTICATION_PROVIDER_ID_CLAIM),
           getClaimAsString(decodedJWT, FIRST_NAME_CLAIM),
           getClaimAsString(decodedJWT, LAST_NAME_CLAIM),
           getClaimAsString(decodedJWT, EMAIL_CLAIM),
           getClaimAsStringNoException(decodedJWT, PROFILE_PICTURE_URL_CLAIM));
     } catch (JWTDecodeException e) {
-      log.warn("extractUserProfileInfo: Invalid token: {}", token);
+      // Never log the token itself: it is a credential (Architecture.md §11 S4).
+      log.warn("extractUserProfileInfo: token could not be decoded: {}", e.getMessage());
       throw new LogicException(INVALID_TOKEN, null, e);
     }
   }

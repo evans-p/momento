@@ -19,8 +19,10 @@ import org.springframework.web.multipart.MultipartFile;
  * OpenAPI description of {@link PostController}.
  *
  * <p>Endpoints that take an {@code Authorization: Bearer <jwt>} header resolve the user through the
- * user-management service. Its errors (400 {@code invalid.token}, 404 {@code user.not.found}) are
- * returned unchanged. All errors use the {@link ExceptionMessage} format.
+ * user-management service, unless the gateway has already resolved it ({@code X-User-Id}, an
+ * internal header the gateway sets, not part of the public API). Errors from user-management (400
+ * {@code invalid.token}, 404 {@code user.not.found}) are returned unchanged. All errors use the
+ * {@link ExceptionMessage} format.
  */
 @Tag(name = "Posts API", description = "Posts, likes and comments.")
 @ApiResponses({
@@ -55,6 +57,7 @@ interface PostControllerAPI {
       content = @Content(schema = @Schema(implementation = ExceptionMessage.class)))
   ResponseEntity<PostDto> upload(
       @Parameter(description = "Bearer token.", required = true) String authorization,
+      @Parameter(hidden = true) String userId,
       @Parameter(description = "Image file.", required = true) MultipartFile file,
       @Parameter(description = "Optional caption.") String caption);
 
@@ -79,7 +82,8 @@ interface PostControllerAPI {
       responseCode = NOT_FOUND,
       description = POST_NOT_FOUND,
       content = @Content(schema = @Schema(implementation = ExceptionMessage.class)))
-  ResponseEntity<PostDto> like(String postId, String authorization);
+  ResponseEntity<PostDto> like(
+      String postId, String authorization, @Parameter(hidden = true) String userId);
 
   @Operation(summary = "Removes a like. Has no effect if the post isn't liked.")
   @ApiResponse(responseCode = OK, description = "Post with the updated likes count.")
@@ -87,7 +91,8 @@ interface PostControllerAPI {
       responseCode = NOT_FOUND,
       description = POST_NOT_FOUND,
       content = @Content(schema = @Schema(implementation = ExceptionMessage.class)))
-  ResponseEntity<PostDto> unlike(String postId, String authorization);
+  ResponseEntity<PostDto> unlike(
+      String postId, String authorization, @Parameter(hidden = true) String userId);
 
   @Operation(summary = "Fetches the comments of a post, oldest first.")
   @ApiResponse(responseCode = OK, description = "Comments of the post.")
@@ -106,7 +111,11 @@ interface PostControllerAPI {
       responseCode = NOT_FOUND,
       description = POST_NOT_FOUND,
       content = @Content(schema = @Schema(implementation = ExceptionMessage.class)))
-  ResponseEntity<CommentDto> comment(String postId, String authorization, CreateCommentDto body);
+  ResponseEntity<CommentDto> comment(
+      String postId,
+      String authorization,
+      @Parameter(hidden = true) String userId,
+      CreateCommentDto body);
 
   @Operation(summary = "Likes a comment. Has no effect if the comment is already liked.")
   @ApiResponse(responseCode = OK, description = "Comment with the updated likes count.")
@@ -114,7 +123,11 @@ interface PostControllerAPI {
       responseCode = NOT_FOUND,
       description = "Post or comment not found.",
       content = @Content(schema = @Schema(implementation = ExceptionMessage.class)))
-  ResponseEntity<CommentDto> likeComment(String postId, String commentId, String authorization);
+  ResponseEntity<CommentDto> likeComment(
+      String postId,
+      String commentId,
+      String authorization,
+      @Parameter(hidden = true) String userId);
 
   @Operation(summary = "Removes a like from a comment. Has no effect if it isn't liked.")
   @ApiResponse(responseCode = OK, description = "Comment with the updated likes count.")
@@ -122,5 +135,9 @@ interface PostControllerAPI {
       responseCode = NOT_FOUND,
       description = "Post or comment not found.",
       content = @Content(schema = @Schema(implementation = ExceptionMessage.class)))
-  ResponseEntity<CommentDto> unlikeComment(String postId, String commentId, String authorization);
+  ResponseEntity<CommentDto> unlikeComment(
+      String postId,
+      String commentId,
+      String authorization,
+      @Parameter(hidden = true) String userId);
 }

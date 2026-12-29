@@ -9,6 +9,7 @@ import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
 import jakarta.persistence.OneToMany;
 import jakarta.persistence.Table;
+import jakarta.persistence.UniqueConstraint;
 import java.time.OffsetDateTime;
 import java.util.LinkedList;
 import java.util.List;
@@ -20,7 +21,13 @@ import lombok.Setter;
 @Setter
 @Getter
 @Entity
-@Table(schema = "USER_MANAGEMENT", name = "USER_PROFILE")
+@Table(
+    schema = "USER_MANAGEMENT",
+    name = "USER_PROFILE",
+    uniqueConstraints =
+        @UniqueConstraint(
+            name = "ISSUER_AUTHENTICATION_PROVIDER_ID_UNIQUE",
+            columnNames = {"ISSUER", "AUTHENTICATION_PROVIDER_ID"}))
 public class UserProfile {
 
   @Id
@@ -46,7 +53,12 @@ public class UserProfile {
   @Column(name = "PROFILE_PICTURE_URL")
   private String profilePictureUrl;
 
-  @Column(name = "AUTHENTICATION_PROVIDER_ID", nullable = false, unique = true)
+  /** The {@code iss} of the user's token: a subject is only unique within its issuer. */
+  @Column(name = "ISSUER", nullable = false)
+  private String issuer;
+
+  /** The {@code sub} of the user's token. */
+  @Column(name = "AUTHENTICATION_PROVIDER_ID", nullable = false)
   private String authenticationProviderId;
 
   @Column(name = "FOLLOWS_COUNT", nullable = false)
